@@ -69,149 +69,6 @@ console.log('  summit h =', terrainH(MTN.x, MTN.z).toFixed(1), '/ expected', MTN
 }
 
 const realSurface = surfaceAt;
-function rig(surfName, carSpec) {
-  colliders.length = 0; buildColliderGrid();
-  surfaceAt = () => SURF[surfName];
-  spec = carSpec || CARS[0];
-  V.x = 0; V.z = 0; V.y = 0; V.yaw = 0;
-  V.vx = V.vz = V.vLong = V.vLat = V.yawRate = V.vy = 0;
-  V.gear = 1; V.rpm = spec.idle;
-  input.thr = 0; input.brk = 0; input.left = 0; input.right = 0; input.hand = false; input.clutch = false;
-}
-function run(sec) { const n = Math.round(sec * 120); for (let i = 0; i < n; i++) stepPhysics(1 / 120); }
-
-console.log('--- straight line, automatic box, clear road ---');
-autoBox = true;
-rig('road'); input.thr = 1;
-let t100 = null, tt = 0, top = 0; const gearsUsed = new Set();
-for (let i = 0; i < 120 * 45; i++) {
-  stepPhysics(1 / 120); tt += 1 / 120;
-  if (Math.abs(V.z) > 300) V.z = 0;
-  const kmh = V.vLong * 3.6;
-  if (!t100 && kmh >= 100) t100 = tt;
-  top = Math.max(top, kmh); gearsUsed.add(V.gear);
-}
-console.log(`  R32: 0-100 ${t100 ? t100.toFixed(1) : '—'}s | top ${top.toFixed(0)} km/h | gears ${[...gearsUsed].join(',')} | final rpm ${Math.round(V.rpm)}`);
-
-console.log('--- manual box: revs after each shift ---');
-autoBox = false;
-rig('road'); input.thr = 1;
-for (let g = 1; g <= spec.ratios.length; g++) {
-  run(3.2); if (Math.abs(V.z) > 300) V.z = 0;
-  console.log(`  gear ${V.gear}: ${(V.vLong * 3.6).toFixed(0)} km/h @ ${Math.round(V.rpm)} rpm`);
-  if (g < spec.ratios.length) shiftUp();
-}
-autoBox = true;
-
-console.log('--- braking ---');
-rig('road'); input.thr = 1;
-for (let i = 0; i < 120 * 16; i++) { stepPhysics(1/120); if (Math.abs(V.z) > 300) V.z = 0; }
-const v0 = V.vLong * 3.6; input.thr = 0; input.brk = 1;
-let bt = 0; while (V.vLong > 1 && bt < 12) { stepPhysics(1 / 120); bt += 1 / 120; }
-console.log(`  ${v0.toFixed(0)} km/h → stop in ${bt.toFixed(1)}s`);
-
-console.log('--- cornering grip by surface (full lock, steady state) ---');
-['road', 'dirt', 'grass'].forEach(name => {
-  rig(name); input.thr = 1; run(8);
-  const straight = V.vLong * 3.6;
-  input.left = 1; run(4);
-  const latG = Math.abs(V.yawRate * V.vLong) / 9.81;
-  console.log(`  ${name.padEnd(6)} straight ${straight.toFixed(0)} km/h | lateral ${latG.toFixed(2)} g | slip ${(V.slip * 57.3).toFixed(0)}° | yaw ${V.yawRate.toFixed(2)}`);
-});
-
-console.log('--- handbrake initiation then recovery ---');
-rig('road'); input.thr = 1; run(7);
-input.left = 1; input.hand = true; run(0.9);
-let peak = V.slip;
-input.hand = false;
-for (let i = 0; i < 240; i++) { stepPhysics(1 / 120); peak = Math.max(peak, V.slip); }
-input.left = 0; input.right = 0.35; run(2);
-console.log(`  peak ${(peak * 57.3).toFixed(0)}° | after counter-steer ${(V.slip * 57.3).toFixed(0)}° | ${(V.vLong * 3.6).toFixed(0)} km/h`);
-console.log('  recovers:', V.slip < 0.45 ? 'yes' : 'NO — spins');
-
-console.log('--- sustained drift with lazy counter-steer ---');
-rig('road'); input.thr = 1; run(7);
-input.left = 1; input.hand = true; run(0.7); input.hand = false;
-let held = 0, samples = 0;
-for (let i = 0; i < 120 * 4; i++) {
-  stepPhysics(1 / 120);
-  const want = clamp(V.slip * 2.2, 0, 1);
-  if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-  if (V.slip > 0.2) held++;
-  samples++;
-}
-console.log(`  held >12° for ${(held / samples * 100).toFixed(0)}% of 4s | final ${(V.slip * 57.3).toFixed(0)}° at ${(V.vLong * 3.6).toFixed(0)} km/h`);
-
-console.log('--- top speed, all ten cars ---');
-CARS.forEach(c => {
-  rig('road', c); input.thr = 1;
-  let best = 0;
-  for (let i = 0; i < 120 * 60; i++) { stepPhysics(1 / 120); if (Math.abs(V.z) > 300) V.z = 0; best = Math.max(best, V.vLong * 3.6); }
-  console.log(`  ${c.name.padEnd(26)} ${best.toFixed(0).padStart(3)} km/h  gear ${V.gear}/${c.ratios.length}`);
-});
-
-console.log('--- awd vs rwd on dirt ---');
-[CARS[0], CARS[2]].forEach(c => {
-  rig('dirt', c); input.thr = 1; run(6);
-  console.log(`  ${c.name} (${c.drive}): ${(V.vLong * 3.6).toFixed(0)} km/h, wheelspin ${V.wheelSpin.toFixed(2)}`);
-});
-
-console.log('--- collision: 108 km/h into a wall ---');
-rig('road');
-surfaceAt = realSurface;
-const wall = { x: 0, z: 80, hw: 8, hd: 7, h: 20 };
-colliders.length = 0; colliders.push(wall); buildColliderGrid();
-V.x = 0; V.z = 0; V.yaw = 0; V.gear = 4;
-V.vLong = 30; V.vx = 0; V.vz = 30;
-let closest = 1e9;
-for (let i = 0; i < 600; i++) { stepPhysics(1 / 120); closest = Math.min(closest, (wall.z - wall.hd) - V.z); }
-console.log(`  closest approach ${closest.toFixed(2)} m short of the wall:`, closest > 0 ? 'PASS' : 'FAIL — clipped through');
-
-console.log('--- collision: sapling at 90 km/h ---');
-colliders.length = 0;
-colliders.push({ x: 0, z: 60, hw: 0.9, hd: 0.9, h: 6, soft: true });
-buildColliderGrid();
-rig('road'); surfaceAt = realSurface;
-colliders.length = 0; colliders.push({ x: 0, z: 60, hw: 0.9, hd: 0.9, h: 6, soft: true }); buildColliderGrid();
-V.x = 0; V.z = 0; V.yaw = 0; V.vLong = 25; V.vz = 25; V.gear = 4;
-run(4);
-console.log(`  ${(V.vLong * 3.6).toFixed(0)} km/h after (was 90), travelled to z=${V.z.toFixed(0)}`);
-
-console.log('--- mountain: autopilot up the spiral ---');
-colliders.length = 0; buildColliderGrid();
-surfaceAt = realSurface;
-spec = CARS[0]; autoBox = true;
-let a0 = 0.06;
-V.x = MTN.x + Math.cos(a0) * (MTN.r - 3);
-V.z = MTN.z + Math.sin(a0) * (MTN.r - 3);
-V.y = terrainH(V.x, V.z);
-V.yaw = Math.atan2(-Math.sin(a0), Math.cos(a0));
-V.vx = V.vz = V.vLong = V.vLat = V.yawRate = 0; V.gear = 1;
-let maxH = 0, offRoad = 0, steps2 = 0;
-for (let i = 0; i < 120 * 120; i++) {
-  const a2raw = Math.atan2(V.z - MTN.z, V.x - MTN.x);
-  const a2 = a2raw < 0 ? a2raw + TAU : a2raw;
-  const r2 = Math.hypot(V.x - MTN.x, V.z - MTN.z);
-  // steer toward the next point along the traced pass
-  let bi = 0, bd = 1e9;
-  for (let k = 0; k < MROAD.length; k++) {
-    const d = Math.hypot(MROAD[k].x - V.x, MROAD[k].z - V.z);
-    if (d < bd) { bd = d; bi = k; }
-  }
-  const aim = MROAD[Math.min(MROAD.length - 1, bi + 6)];
-  const tanYaw = Math.atan2(aim.x - V.x, aim.z - V.z);
-  let err = ((tanYaw - V.yaw + Math.PI * 3) % TAU) - Math.PI;
-  input.left = err > 0.03 ? clamp(err * 2.5, 0, 1) : 0;
-  input.right = err < -0.03 ? clamp(-err * 2.5, 0, 1) : 0;
-  input.thr = V.vLong * 3.6 > 50 ? 0.3 : 1;
-  input.brk = 0; input.hand = false;
-  stepPhysics(1 / 120);
-  maxH = Math.max(maxH, V.y);
-  if (surfaceAt(V.x, V.z) !== SURF.road) offRoad++;
-  steps2++;
-}
-console.log(`  reached ${maxH.toFixed(0)} m of ${MTN.h} | off the shelf ${(offRoad / steps2 * 100).toFixed(0)}% of the time`);
-console.log('  summit reachable:', maxH > MTN.h * 0.9 ? 'yes' : 'autopilot fell short — verify by hand');
 
 console.log('--- destinations spread ---');
 {
@@ -268,12 +125,49 @@ marker = makeMarker();
   updateJob(0.016);
   console.log('  cold job refunds and clears:', S.job === null && S.cash > before ? 'PASS' : 'FAIL');
 
-  // pickup at the shop
-  S.job = null;
-  V.x = HQ.x; V.z = HQ.z - 13; V.vx = 0; V.vz = 0;
-  pressed.KeyF = true;
-  updateJob(0.016);
-  console.log('  F at the shop loads a tray:', S.job ? 'PASS' : 'FAIL');
+  // the on-foot round trip: get out at the shop, collect at the counter, load
+  // the boot, drive, take it out, hand it over at the door, get back in
+  S.job = null; PED.carrying = false; PED.active = false;
+  V.x = HQ.x; V.z = HQ.z - 26; V.yaw = 0; V.vx = 0; V.vz = 0;
+  const tap = k => { pressed[k] = true; updateJob(0.016); };
+  tap('KeyF');
+  console.log('  F at the shop gets you out:', PED.active ? 'PASS' : 'FAIL');
+  const ctr = shopCounter(); PED.x = ctr.x; PED.z = ctr.z;
+  tap('KeyE');
+  console.log('  E at the counter picks up the order:', PED.carrying && !S.job ? 'PASS' : 'FAIL');
+  const boot = bootSpot(); PED.x = boot.x; PED.z = boot.z;
+  tap('KeyE');
+  console.log('  E at the boot loads it and starts the run:', S.job && !PED.carrying ? 'PASS' : 'FAIL');
+  tap('KeyF');
+  console.log('  F by the car gets you in:', !PED.active ? 'PASS' : 'FAIL');
+  const stop = S.job.stops[0], door = doorOf(stop);
+  console.log(`  the door is ${Math.hypot(door.x - stop.x, door.z - stop.z).toFixed(1)} m from where you park`,
+    Math.hypot(door.x - stop.x, door.z - stop.z) < 45 ? 'PASS' : 'FAIL');
+  V.x = stop.x; V.z = stop.z; V.vx = V.vz = 0;
+  tap('KeyF');
+  const b2 = bootSpot(); PED.x = b2.x; PED.z = b2.z;
+  tap('KeyE');
+  console.log('  E at the boot takes the order out:', PED.carrying ? 'PASS' : 'FAIL');
+  const idx0 = S.job.idx, deliveries0 = S.deliveries;
+  PED.x = door.x; PED.z = door.z;
+  tap('KeyE');
+  console.log('  E at the door hands it over:', !PED.carrying && S.deliveries === deliveries0 + 1 ? 'PASS' : 'FAIL');
+  // carrying a fresh order and climbing straight in puts it on the seat
+  S.job = null; PED.active = true; PED.carrying = true; PED.x = V.x + 2; PED.z = V.z;
+  tap('KeyF');
+  console.log('  getting in with the order starts the run:', S.job && !PED.active ? 'PASS' : 'FAIL');
+  S.job = null; PED.active = false; PED.carrying = false;
+  // every drop has a door you can reach: outside its building, near the kerb
+  let farDoors = 0, insideDoors = 0;
+  destinations.forEach(d => {
+    const dr = doorOf(d);
+    if (Math.hypot(dr.x - d.x, dr.z - d.z) > 45) farDoors++;
+    if (d.b && d.b.w) {
+      const c = Math.cos(d.b.rot), sn = Math.sin(d.b.rot), dx = dr.x - d.b.x, dz = dr.z - d.b.z;
+      if (Math.abs(dx * c - dz * sn) < d.b.w / 2 - 0.1 && Math.abs(dx * sn + dz * c) < d.b.d / 2 - 0.1) insideDoors++;
+    }
+  });
+  console.log(`  doors over 45 m from the kerb: ${farDoors}, inside a building: ${insideDoors}`, farDoors + insideDoors === 0 ? 'PASS' : 'FAIL');
 }
 
 console.log('--- drift scoring ---');
@@ -296,69 +190,6 @@ console.log('--- hud writers ---');
   console.log('  wallet, job card, tach, minimap, compass: all wrote without throwing');
   console.log('  tach arc sample:', arcPath(0, 0.5).slice(0, 28) + '…');
 }
-
-console.log('--- planted test: moderate corner, not full lock ---');
-[['road', 0.45], ['road', 0.75], ['dirt', 0.45], ['grass', 0.45]].forEach(([name, lock]) => {
-  rig(name); input.thr = 1; run(6);
-  input.thr = 0.45; input.left = lock; run(3.5);
-  const latG = Math.abs(V.yawRate * V.vLong) / 9.81;
-  console.log(`  ${name.padEnd(5)} @${(lock * 100).toFixed(0)}% lock: ${(V.vLong * 3.6).toFixed(0)} km/h | ${latG.toFixed(2)} g | slip ${(V.slip * 57.3).toFixed(0)}° | ${V.slip < 0.17 ? 'planted' : 'sliding'}`);
-});
-
-console.log('--- steering response: time to reach half of steady yaw ---');
-{
-  rig('road'); input.thr = 1; run(6);
-  input.thr = 0.5; input.left = 0.6;
-  let t = 0, target = 0;
-  for (let i = 0; i < 120 * 3; i++) { stepPhysics(1 / 120); target = Math.max(target, Math.abs(V.yawRate)); }
-  rig('road'); input.thr = 1; run(6);
-  input.thr = 0.5; input.left = 0.6;
-  while (Math.abs(V.yawRate) < target * 0.5 && t < 3) { stepPhysics(1 / 120); t += 1 / 120; }
-  console.log(`  half of steady yaw in ${(t * 1000).toFixed(0)} ms (steady ${target.toFixed(2)} rad/s)`);
-}
-
-console.log('--- lean angles stay sane over a long drift ---');
-{
-  rig('road'); input.thr = 1; run(6);
-  input.left = 1; input.hand = true; run(0.8); input.hand = false;
-  let maxRoll = 0, maxPitch = 0;
-  for (let i = 0; i < 120 * 6; i++) {
-    stepPhysics(1 / 120);
-    maxRoll = Math.max(maxRoll, Math.abs(clamp(V.aLat * 0.0065, -0.055, 0.055)));
-    maxPitch = Math.max(maxPitch, Math.abs(clamp(-V.aLong * 0.0045, -0.04, 0.04)));
-  }
-  console.log(`  peak body roll ${(maxRoll * 57.3).toFixed(1)}°, pitch ${(maxPitch * 57.3).toFixed(1)}° (clamped, never accumulates)`);
-}
-
-console.log('--- drift carries forward, not backward ---');
-{
-  rig('road'); input.thr = 1; run(7);
-  const entry = V.vLong * 3.6;
-  input.left = 1; input.hand = true; run(0.7); input.hand = false;
-  let minLong = 1e9, maxSlip = 0, reversed = 0, n = 0;
-  for (let i = 0; i < 120 * 4; i++) {
-    stepPhysics(1 / 120);
-    const want = clamp(V.slip * 2.2, 0, 1);
-    if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-    minLong = Math.min(minLong, V.vLong * 3.6);
-    maxSlip = Math.max(maxSlip, V.slip);
-    if (V.vLong < 0) reversed++;
-    n++;
-  }
-  console.log(`  entry ${entry.toFixed(0)} km/h | lowest forward speed ${minLong.toFixed(0)} km/h | exit ${(V.vLong * 3.6).toFixed(0)} km/h`);
-  console.log(`  peak slip ${(maxSlip * 57.3).toFixed(0)}° (capped) | frames travelling backwards: ${reversed}`);
-  console.log('  never reverses through a drift:', reversed === 0 && minLong > 0 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- steady-state turn radius at full lock ---');
-[20, 50, 90].forEach(kmh => {
-  rig('road');
-  V.vLong = kmh / 3.6; V.vx = 0; V.vz = kmh / 3.6; V.gear = 2;
-  input.thr = 0.06; input.left = 1;
-  run(2.5);
-  const r = Math.abs(V.vLong / (V.yawRate || 1e-6));
-  console.log(`  ${kmh} km/h → radius ${r.toFixed(1)} m (holding ${(V.vLong * 3.6).toFixed(0)} km/h, slip ${(V.slip * 57.3).toFixed(0)}°)`);
-});
 
 console.log('--- guide arrow + kerb surface ---');
 {
@@ -403,7 +234,8 @@ console.log('--- every delivery point must be drivable ---');
   let onRoad = 0, insideBuilding = 0, worstOverlap = 0, farFromBuilding = 0;
   destinations.forEach(d => {
     if (surfaceAt(d.x, d.z).name === 'road') onRoad++;
-    for (const c of nearbyColliders(d.x, d.z)) {
+    for (const c of colliders) {
+      if (Math.abs(c.x - d.x) > c.hw + 6 || Math.abs(c.z - d.z) > c.hd + 6) continue;
       const cx = clamp(d.x, c.x - c.hw, c.x + c.hw);
       const cz = clamp(d.z, c.z - c.hd, c.z + c.hd);
       const dd = Math.hypot(d.x - cx, d.z - cz);
@@ -456,6 +288,41 @@ console.log('--- kerbs stop at junctions ---');
   console.log('  junction detection active:', crossings > 0 ? 'PASS' : 'FAIL (no junctions found?)');
 }
 
+console.log('--- sun by day, moon by night ---');
+{
+  // the sky light is the sun while it is up and the moon after dark: it must
+  // never sit low and warm at midnight, lighting the ground beside the car
+  // the renderer never starts headless: stand in the lights it would have made
+  sunLight = new THREE.DirectionalLight(0xffd2a0, 1); sunLight.color = new THREE.Color(0xffd2a0);
+  hemiLight = new THREE.HemisphereLight(0, 0, 1);
+  const at = h => { TUNE.look.timeOfDay = h; updateTimeOfDay(0, false); return { y: sunLight.position.y, i: sunLight.intensity, c: sunLight.color.r - sunLight.color.b }; };
+  const noon = at(12), dusk = at(18.4), midnight = at(0), dawn = at(5.9);
+  console.log(`  noon ${noon.i.toFixed(2)}, dusk ${dusk.i.toFixed(2)}, midnight ${midnight.i.toFixed(2)}, before dawn ${dawn.i.toFixed(2)}`);
+  console.log('  the sun is overhead at noon:', noon.y > 300 && noon.i > LUX ? 'PASS' : 'FAIL');
+  console.log('  midnight light is moonlight: high, dim and cool:', midnight.y > 150 && midnight.i < 0.5 * LUX && midnight.c < 0 ? 'PASS' : 'FAIL');
+  console.log('  the hand-over at twilight is near dark:', dusk.i < 0.4 * LUX && dawn.i < 0.4 * LUX ? 'PASS' : 'FAIL');
+  TUNE.look.timeOfDay = TUNE_DEFAULTS.look.timeOfDay; updateTimeOfDay(0, false);
+}
+
+console.log('--- pause menu settings and the developer code ---');
+{
+  // every slider in the pause menu must point at a real setting: one stale row
+  // used to crash the panel before the developer code box was wired up
+  const stale = SETTINGS_ROWS.filter(([g, f]) => !TUNE[g] || typeof TUNE[g][f] !== 'number').map(([g, f]) => g + '.' + f);
+  console.log('  every settings slider maps to a real setting:', stale.length === 0 ? 'PASS' : 'FAIL ' + stale.join(','));
+  let built = true;
+  try { settingsBuilt = false; buildSettings(); } catch (e) { built = false; console.log('   ', e.message); }
+  console.log('  the settings panel builds:', built ? 'PASS' : 'FAIL');
+  console.log('  the code box is wired up:', typeof $('devGo').onclick === 'function' && typeof $('devCode').onkeydown === 'function' ? 'PASS' : 'FAIL');
+  const keep = { dev: S.dev, level: S.level, xp: S.xp, cash: S.cash, unlocked: S.unlocked.slice() };
+  $('devCode').value = 'wrong code'; tryDevCode();
+  const rejected = !S.dev;
+  $('devCode').value = '  DarkEastWind '; tryDevCode();
+  console.log('  a wrong code is refused:', rejected ? 'PASS' : 'FAIL');
+  console.log('  the code unlocks every car (any case, spaces trimmed):', S.dev && S.unlocked.length === CARS.length ? 'PASS' : 'FAIL');
+  Object.assign(S, keep);
+}
+
 console.log('--- tuning panel ---');
 {
   // every slider must point at a real field, and every default must sit inside
@@ -484,30 +351,7 @@ console.log('--- tuning panel ---');
   }));
   console.log('  no setting left without a slider:', orphans.length === 0 ? 'PASS' : 'FAIL ' + orphans.join(','));
 
-  // sliders must actually reach the physics
-  const before = (() => { rig('road'); input.thr = 1; run(5); return V.vLong * 3.6; })();
-  TUNE.power.torqueScale = 0.4;
-  const weak = (() => { rig('road'); input.thr = 1; run(5); return V.vLong * 3.6; })();
-  TUNE.power.torqueScale = 2.0;
-  const strong = (() => { rig('road'); input.thr = 1; run(5); return V.vLong * 3.6; })();
-  TUNE.power.torqueScale = TUNE_DEFAULTS.power.torqueScale;
-  console.log(`  torque 0.4x / 1x / 2x after 5s: ${weak.toFixed(0)} / ${before.toFixed(0)} / ${strong.toFixed(0)} km/h`);
-  console.log('  power slider reaches the physics:', weak < before && before < strong ? 'PASS' : 'FAIL');
-
-  // More lock does not always turn tighter: past the front tyre's peak slip the
-  // nose starts washing out. Sweep to find where that turnover sits.
-  const sweep = [];
-  [0.3, 0.45, 0.6, 0.78, 0.95, 1.1].forEach(lock => {
-    TUNE.steer.lockLow = lock;
-    rig('road'); V.vLong = 8; V.vz = 8; input.thr = 0.1; input.left = 1; run(2);
-    sweep.push([lock, Math.abs(V.vLong / (V.yawRate || 1e-9))]);
-  });
-  TUNE.steer.lockLow = TUNE_DEFAULTS.steer.lockLow;
-  console.log('  turn radius vs steering lock at 29 km/h:');
-  sweep.forEach(([l, r]) => console.log(`    lock ${l.toFixed(2)} rad (${(l * 57.3).toFixed(0)}deg) -> ${r.toFixed(1)} m`));
-  const best = sweep.reduce((a, b) => b[1] < a[1] ? b : a);
-  console.log(`  tightest at lock ${best[0]} (${(best[0] * 57.3).toFixed(0)}deg), radius ${best[1].toFixed(1)} m`);
-  console.log('  slider changes the radius:', Math.abs(sweep[0][1] - sweep[5][1]) > 1 ? 'PASS' : 'FAIL');
+  // (whether sliders reach the car is checked in physics-suite.js, on the real Rapier car)
 
   // applyTune must push surface grip through to the height/grip lookups
   TUNE.surface.grass = 0.9;
@@ -518,7 +362,7 @@ console.log('--- tuning panel ---');
   console.log('  applyTune writes surface grip:', changed === 0.9 && SURF.grass.grip === TUNE_DEFAULTS.surface.grass ? 'PASS' : 'FAIL');
 
   // reset must restore everything
-  TUNE.grip.base = 3.0; TUNE.camera.fov = 88; TUNE.game.fare = 3.5;
+  TUNE.car.gripRear = 5.5; TUNE.camera.fov = 88; TUNE.game.fare = 3.5;
   Object.keys(TUNE_DEFAULTS).forEach(k => Object.assign(TUNE[k], TUNE_DEFAULTS[k]));
   const clean = JSON.stringify(TUNE) === JSON.stringify(TUNE_DEFAULTS);
   console.log('  reset restores defaults exactly:', clean ? 'PASS' : 'FAIL');
@@ -529,31 +373,6 @@ console.log('--- tuning panel ---');
   try { round = JSON.parse(text.replace('const TUNE = ', '').replace(/;$/, '')); } catch (e) { }
   console.log('  exported JSON round-trips:', round && JSON.stringify(round) === JSON.stringify(TUNE) ? 'PASS' : 'FAIL');
   console.log(`  export is ${text.length} characters`);
-}
-
-console.log('--- best steering lock by speed ---');
-{
-  const speeds = [15, 30, 55, 90, 140];
-  const locks = [0.18, 0.26, 0.34, 0.42, 0.5, 0.62, 0.78];
-  console.log('  speed |' + locks.map(l => (l * 57.3).toFixed(0).padStart(6) + 'd').join(''));
-  const best = {};
-  speeds.forEach(kmh => {
-    const row = [];
-    locks.forEach(lock => {
-      TUNE.steer.lockLow = lock; TUNE.steer.lockHigh = lock;   // flat lock, isolate the variable
-      rig('road');
-      V.vLong = kmh / 3.6; V.vz = kmh / 3.6; V.gear = 3;
-      input.thr = 0.12; input.left = 1;
-      run(2.2);
-      row.push(Math.abs(V.vLong / (V.yawRate || 1e-9)));
-    });
-    const bi = row.indexOf(Math.min.apply(null, row));
-    best[kmh] = locks[bi];
-    console.log(`  ${String(kmh).padStart(4)}  |` + row.map(r => r.toFixed(0).padStart(6) + 'm').join('') + `   best ${(locks[bi] * 57.3).toFixed(0)}deg`);
-  });
-  TUNE.steer.lockLow = TUNE_DEFAULTS.steer.lockLow;
-  TUNE.steer.lockHigh = TUNE_DEFAULTS.steer.lockHigh;
-  console.log('  best lock by speed:', JSON.stringify(best));
 }
 
 console.log('--- glTF car models ---');
@@ -846,48 +665,15 @@ console.log('--- car scale ---');
   const s = CARS[0].shape;
   console.log('  scaling is reversible from the base shape:',
     Math.abs(s.len / base - 1.5) < 0.001 ? 'PASS' : 'FAIL');
-  // physics must pick the new size up
-  rig('road'); input.thr = 1; run(4);
-  console.log(`  car still drives at scale 1.5: ${(V.vLong * 3.6).toFixed(0)} km/h after 4s`,
-    V.vLong > 5 ? 'PASS' : 'FAIL');
+  // (the Rapier chassis rebuilding at the new size is checked in physics-suite.js)
 }
 
 console.log('--- gearbox and performance ladder ---');
 {
-  const ladder = CARS.slice().sort((a, b) => a.lvl - b.lvl);
-  const realSurface2 = surfaceAt;
-  colliders.length = 0; buildColliderGrid();
-  function perf(c) {
-    surfaceAt = () => SURF.road;
-    spec = c; autoBox = true;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0;
-    V.yawRate = 0; V.vy = 0; V.gear = 1; V.rpm = c.idle; V.nitro = 1; V.boosting = false;
-    input.thr = 1; input.brk = 0; input.left = 0; input.right = 0; input.hand = false;
-    input.clutch = false; input.boost = false;
-    let t = 0, t100 = null, top = 0, maxGear = 1;
-    for (let i = 0; i < 120 * 70; i++) {
-      stepPhysics(1 / 120); t += 1 / 120;
-      if (Math.abs(V.z) > 300) V.z = 0;
-      const k = V.vLong * 3.6;
-      if (!t100 && k >= 100) t100 = t;
-      top = Math.max(top, k); maxGear = Math.max(maxGear, V.gear);
-    }
-    surfaceAt = realSurface2;
-    return { t100, top, maxGear };
-  }
   const first = c => c.redline / 60 * TAU * c.wr0 / (c.ratios[0] * c.final) * 3.6;
-  console.log('  car                          1st tops   0-100    top     gears used');
-  let prevTop = 0, prevAcc = 99, monotonic = true;
-  ladder.forEach(c => {
-    const r = perf(c);
-    if (r.top < prevTop - 6) monotonic = false;
-    if (r.t100 > prevAcc + 0.05) monotonic = false;
-    prevTop = Math.max(prevTop, r.top); prevAcc = r.t100;
-    console.log(`  ${c.name.padEnd(26)} ${first(c).toFixed(0).padStart(4)}km/h  ${r.t100.toFixed(2)}s  ${r.top.toFixed(0).padStart(4)}km/h   ${r.maxGear}/${c.gears}`);
-  });
+  // (0-100 times, top speeds and the upgrade ladder run on the Rapier car in physics-suite.js)
   console.log('  first gear in the 30-45 km/h band:',
     CARS.every(c => first(c) > 30 && first(c) < 45) ? 'PASS' : 'FAIL');
-  console.log('  every upgrade is at least as quick as the last:', monotonic ? 'PASS' : 'FAIL');
   console.log('  gearing is independent of car scale:', (() => {
     TUNE.world.carScale = 2.2; applyTune();
     const a = first(CARS[0]);
@@ -895,58 +681,6 @@ console.log('--- gearbox and performance ladder ---');
     const b = first(CARS[0]);
     return Math.abs(a - b) < 0.01 ? 'PASS' : 'FAIL (' + a.toFixed(0) + ' vs ' + b.toFixed(0) + ')';
   })());
-}
-
-console.log('--- drift keeps its momentum ---');
-{
-  const before = TUNE.drift.scrub;
-  [['old scrub 0.16', 0.16], ['new scrub ' + before, before]].forEach(([label, sc]) => {
-    TUNE.drift.scrub = sc;
-    rig('road'); input.thr = 1; run(7);
-    const entry = V.vLong * 3.6;
-    input.left = 1; input.hand = true; run(0.7); input.hand = false;
-    let low = 1e9;
-    for (let i = 0; i < 120 * 4; i++) {
-      stepPhysics(1 / 120);
-      const want = clamp(V.slip * 2.2, 0, 1);
-      if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-      low = Math.min(low, V.vLong * 3.6);
-    }
-    const exit = V.vLong * 3.6;
-    console.log(`  ${label}: entry ${entry.toFixed(0)} -> low ${low.toFixed(0)} -> exit ${exit.toFixed(0)} km/h` +
-      `  (kept ${(exit / entry * 100).toFixed(0)}%)`);
-    if (sc === before) {
-      // A slide is no longer free: it costs speed and the engine earns it back.
-      // Anything near entry speed would mean the drift is generating energy.
-      console.log('  pulls most of the speed back on the way out:', exit / entry > 0.6 ? 'PASS' : 'FAIL');
-      console.log('  but never more than it entered with:', exit / entry < 1.02 ? 'PASS' : 'FAIL');
-      console.log('  mid-drift low point stays above a third:', low / entry > 0.33 ? 'PASS' : 'FAIL');
-    }
-  });
-  TUNE.drift.scrub = before;
-}
-
-console.log('--- nitrous ---');
-{
-  const c = CARS[3];
-  upgradesFor(c.id).nitro = 2;
-  function runBoost(useBoost) {
-    spec = c; autoBox = true; surfaceAt = () => SURF.road;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0;
-    V.yawRate = 0; V.gear = 1; V.rpm = c.idle; V.nitro = 1; V.boosting = false;
-    input.thr = 1; input.left = 0; input.right = 0; input.hand = false; input.boost = useBoost;
-    for (let i = 0; i < 120 * 8; i++) { stepPhysics(1 / 120); if (Math.abs(V.z) > 300) V.z = 0; }
-    return { kmh: V.vLong * 3.6, tank: V.nitro };
-  }
-  const off = runBoost(false), on = runBoost(true);
-  console.log(`  8s flat out: ${off.kmh.toFixed(0)} km/h without, ${on.kmh.toFixed(0)} km/h with nitrous`);
-  console.log(`  bottle after 8s of boost: ${(on.tank * 100).toFixed(0)}%`);
-  console.log('  nitrous makes the car faster:', on.kmh > off.kmh + 3 ? 'PASS' : 'FAIL');
-  console.log('  bottle actually drains:', on.tank < 0.9 ? 'PASS' : 'FAIL');
-  upgradesFor(c.id).nitro = 0;
-  runBoost(true);
-  console.log('  no bottle fitted means no boost:', !V.boosting ? 'PASS' : 'FAIL');
-  surfaceAt = realSurface;
 }
 
 console.log('--- upgrades and dev mode ---');
@@ -964,147 +698,6 @@ console.log('--- upgrades and dev mode ---');
     CARS.filter(c => c.nitroReady).length + '/' + CARS.length + ' cars');
   console.log('  every upgrade has a cost per tier:',
     UPGRADE_DEFS.every(d => d.cost.length === d.max) ? 'PASS' : 'FAIL');
-}
-
-console.log('--- render smoothness (the vibration) ---');
-{
-  /* Physics advances in fixed 120 Hz steps but a frame arrives whenever the
-     display says so, landing part-way between two steps. Drawing the raw state
-     puts the car wherever the last completed step left it, so the gap between
-     where it is drawn and where it should be at that instant swings by up to a
-     whole step every frame. That swing is the vibration. Interpolating makes
-     the gap a constant lag instead, which the eye cannot see.
-     So the thing to measure is the error against real time, not per frame. */
-  function measure(interpolate) {
-    rig('road'); input.thr = 1; run(5);
-    const H = 1 / 120;
-    let acc = 0;
-    const prev = { z: 0 };
-    const errs = [];
-    let seedJ = 12345;
-    const rnd2 = () => { seedJ = (seedJ * 1103515245 + 12345) % 2147483648; return seedJ / 2147483648; };
-    for (let f = 0; f < 400; f++) {
-      const dt = 1 / 60 + (rnd2() - 0.5) * 0.006;
-      acc += dt;
-      let guard = 0;
-      while (acc >= H && guard++ < 8) { prev.z = V.z; stepPhysics(H); acc -= H; }
-      const a = clamp(acc / H, 0, 1);
-      const drawn = interpolate ? lerp(prev.z, V.z, a) : V.z;
-      const trueNow = V.z + V.vz * acc;        // where the car actually is this instant
-      errs.push(drawn - trueNow);
-    }
-    const mean = errs.reduce((x, y) => x + y, 0) / errs.length;
-    const varr = errs.reduce((x, y) => x + (y - mean) * (y - mean), 0) / errs.length;
-    let swing = 0;
-    for (let i = 1; i < errs.length; i++) swing = Math.max(swing, Math.abs(errs[i] - errs[i - 1]));
-    return { lag: Math.abs(mean), wobble: Math.sqrt(varr), swing };
-  }
-  const raw = measure(false);
-  const smooth = measure(true);
-  console.log(`  raw state drawn:   lag ${raw.lag.toFixed(3)}m, wobble +/-${raw.wobble.toFixed(4)}m, worst frame-to-frame jump ${raw.swing.toFixed(4)}m`);
-  console.log(`  interpolated:      lag ${smooth.lag.toFixed(3)}m, wobble +/-${smooth.wobble.toFixed(4)}m, worst jump ${smooth.swing.toFixed(4)}m`);
-  // The frame-to-frame jump is what the eye sees. The remaining wobble is just
-  // the constant time lag covering more ground as the car speeds up.
-  console.log(`  visible jump reduced ${(raw.swing / Math.max(smooth.swing, 1e-9)).toFixed(0)}x`);
-  console.log('  no visible jump between frames:', smooth.swing < raw.swing * 0.1 ? 'PASS' : 'FAIL');
-  const lagMs = smooth.lag / Math.max(Math.abs(V.vz), 1) * 1000;
-  console.log(`  steady lag behind real time: ${lagMs.toFixed(1)} ms`, lagMs < 25 ? 'PASS' : 'FAIL');
-
-  rig('road');
-  V.vLong = 0.2; V.vz = 0.2; input.thr = 0;
-  run(2);
-  console.log(`  stationary car residual speed: ${(Math.hypot(V.vx, V.vz)).toFixed(4)} m/s`,
-    Math.hypot(V.vx, V.vz) < 0.01 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- turn-in feel ---');
-{
-  // In a steady corner, how much of the rotation comes from the nose pointing in
-  // versus the tail sliding out? Lower body slip = the front leads.
-  [0.4, 0.7, 1.0].forEach(lock => {
-    rig('road');
-    V.vLong = 22; V.vz = 22; V.gear = 3;
-    input.thr = 0.3; input.left = lock;
-    run(2.5);
-    const bodySlip = V.slip * 57.3;
-    const latG = Math.abs(V.yawRate * V.vLong) / 9.81;
-    console.log(`  ${(lock * 100).toFixed(0)}% lock at ${(V.vLong * 3.6).toFixed(0)} km/h: ` +
-      `${latG.toFixed(2)}g, body slip ${bodySlip.toFixed(1)}deg ` +
-      `(${bodySlip < 8 ? 'nose leads' : bodySlip < 20 ? 'mild slide' : 'tail out'})`);
-  });
-  console.log(`  camera swing toward the flank: ${(TUNE.camera.driftLean * 100).toFixed(0)}% of the old amount`);
-  console.log(`  body roll: ${(TUNE.camera.bodyRoll * 100).toFixed(0)}% of the old amount`);
-}
-
-console.log('--- spin control vs drift control ---');
-{
-  function yank(counter) {
-    rig('road'); input.thr = 1; run(7);
-    const entry = V.vLong * 3.6;
-    input.left = 1; input.hand = true; run(0.7);
-    input.hand = false; input.left = 0;
-    let rot = 0, prev = V.yaw, held = 0, n = 0;
-    for (let i = 0; i < 120 * 5; i++) {
-      if (counter) {
-        const want = clamp(V.slip * 2.4, 0, 1);
-        if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-      }
-      stepPhysics(1 / 120);
-      let d = V.yaw - prev;
-      while (d > Math.PI) d -= TAU;
-      while (d < -Math.PI) d += TAU;
-      rot += d; prev = V.yaw; n++;
-      if (V.slip > 0.21) held++;
-    }
-    return { rot: Math.abs(rot) * 180 / Math.PI, held: held / n * 100, exit: V.vLong * 3.6, entry };
-  }
-  const hands = yank(false), driven = yank(true);
-  console.log(`  hands off after a yank: rotated ${hands.rot.toFixed(0)}deg, sideways ${hands.held.toFixed(0)}% of 5s, ended ${hands.exit.toFixed(0)} km/h`);
-  console.log(`  counter-steering:       rotated ${driven.rot.toFixed(0)}deg, held an angle ${driven.held.toFixed(0)}% of 5s,` +
-    ` ${driven.entry.toFixed(0)} -> ${driven.exit.toFixed(0)} km/h`);
-  console.log('  does not spin when you let go:', hands.rot < 270 ? 'PASS' : `FAIL (${hands.rot.toFixed(0)}deg)`);
-  // Under the drift controller, centring the wheel HOLDS the angle; opposite
-  // lock is how you end a drift. (It used to be the other way round.)
-  console.log('  centred wheel holds the drift:', hands.held > 60 ? 'PASS' : 'FAIL');
-  console.log('  momentum survives the drift:', driven.exit > driven.entry * 0.55 ? 'PASS' : 'FAIL');
-  console.log('  drift never returns you faster:', driven.exit < driven.entry * 1.02 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- launch control and burnout ---');
-{
-  rig('road');
-  input.hand = true; input.thr = 1; run(2);
-  const heldStill = Math.abs(V.vLong) < 0.5, revs = V.rpm;
-  console.log(`  handbrake + throttle: ${(V.vLong * 3.6).toFixed(1)} km/h, ${Math.round(revs)} rpm`);
-  console.log('  handbrake holds the car for a launch:', heldStill ? 'PASS' : 'FAIL');
-  console.log('  revs build while held:', revs > spec.redline * 0.6 ? 'PASS' : 'FAIL');
-  input.hand = false;
-  let t50 = null;
-  for (let i = 0; i < 120 * 6; i++) { stepPhysics(1 / 120); if (!t50 && V.vLong * 3.6 >= 50) t50 = i / 120; }
-  rig('road'); input.thr = 1;
-  let t50b = null;
-  for (let i = 0; i < 120 * 6; i++) { stepPhysics(1 / 120); if (!t50b && V.vLong * 3.6 >= 50) t50b = i / 120; }
-  console.log(`  0-50: ${t50.toFixed(2)}s launched vs ${t50b.toFixed(2)}s from rest`);
-  console.log('  launching is not slower:', t50 <= t50b + 0.01 ? 'PASS' : 'FAIL');
-
-  rig('road'); input.thr = 1; input.brk = 1; run(3);
-  console.log(`  throttle + brake: ${(V.vLong * 3.6).toFixed(1)} km/h, wheelspin ${V.wheelSpin.toFixed(2)}, ${Math.round(V.rpm)} rpm`);
-  console.log('  car stays put during a burnout:', Math.abs(V.vLong) < 3 ? 'PASS' : 'FAIL');
-  console.log('  rear wheels light up:', V.wheelSpin > 0.5 ? 'PASS' : 'FAIL');
-  console.log('  engine revs during a burnout:', V.rpm > spec.redline * 0.6 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- cornering at speed ---');
-{
-  [80, 140, 200].forEach(kmh => {
-    rig('road');
-    V.vLong = kmh / 3.6; V.vz = kmh / 3.6; V.gear = 4;
-    input.thr = 0.3; input.left = 1;
-    run(3);
-    const R = Math.abs(V.vLong / (V.yawRate || 1e-9));
-    const g = Math.abs(V.yawRate * V.vLong) / 9.81;
-    console.log(`  entering at ${kmh} km/h: radius ${R.toFixed(0)}m at ${g.toFixed(2)}g, holding ${(V.vLong * 3.6).toFixed(0)} km/h`);
-  });
 }
 
 console.log('--- car model registry ---');
@@ -1176,31 +769,6 @@ console.log('--- pavements, lamp posts, day/night ---');
   })());
 }
 
-console.log('--- reverse behaves ---');
-{
-  rig('road');
-  V.gear = -1;
-  input.thr = 1; input.left = 1;          // throttle and steering, backing up
-  let peak = 0;
-  for (let i = 0; i < 120 * 25; i++) {
-    stepPhysics(1 / 120);
-    if (Math.abs(V.z) > 300) V.z = 0;
-    peak = Math.max(peak, -V.vLong * 3.6);
-  }
-  console.log(`  25s of reverse with the wheel turned: peaked at ${peak.toFixed(0)} km/h`);
-  console.log('  reverse cannot run away:', peak < TUNE.power.reverseMax * 3.6 + 4 ? 'PASS' : `FAIL`);
-
-  rig('road'); V.gear = -1; input.thr = 1;
-  run(12);
-  console.log(`  straight-line reverse tops out at ${(-V.vLong * 3.6).toFixed(0)} km/h`);
-  console.log('  still reverses usefully:', -V.vLong * 3.6 > 15 ? 'PASS' : 'FAIL');
-
-  rig('road'); input.thr = 1; run(8);
-  const fwd = V.vLong * 3.6;
-  console.log(`  forward acceleration unaffected: ${fwd.toFixed(0)} km/h after 8s`,
-    fwd > 100 ? 'PASS' : 'FAIL');
-}
-
 console.log('--- the road stays flat ---');
 {
   buildRoadGrid();
@@ -1232,139 +800,6 @@ console.log('--- the road stays flat ---');
   const nx = Math.cos(hd), nz = -Math.sin(hd);
   const onPave = terrainH(p0[0] + nx * (paveHalf(r0.w) - 1), p0[1] + nz * (paveHalf(r0.w) - 1));
   console.log(`  footway still stands at ${onPave.toFixed(2)}m`, onPave > 0.3 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- braking and loose surfaces ---');
-{
-  [120, 180].forEach(kmh => {
-    rig('road');
-    V.vLong = kmh / 3.6; V.vz = kmh / 3.6; V.gear = 4;
-    input.thr = 0; input.brk = 1;
-    let t = 0, dist = 0;
-    while (V.vLong > 0.5 && t < 15) { const v0 = V.vLong; stepPhysics(1 / 120); t += 1 / 120; dist += (v0 + V.vLong) / 2 / 120; }
-    console.log(`  ${kmh} km/h to a stop: ${t.toFixed(2)}s over ${dist.toFixed(0)}m` +
-      ` (${(kmh / 3.6 / Math.max(t, 0.01) / 9.81).toFixed(2)}g)`);
-  });
-
-  console.log('  cornering by surface at 45% lock:');
-  ['road', 'dirt', 'grass'].forEach(name => {
-    rig(name); input.thr = 1; run(7);
-    const straight = V.vLong * 3.6;
-    input.thr = 0.45; input.left = 0.45; run(3);
-    const latG = Math.abs(V.yawRate * V.vLong) / 9.81;
-    console.log(`    ${name.padEnd(5)} ${straight.toFixed(0)} km/h straight | ${latG.toFixed(2)}g` +
-      ` | slip ${(V.slip * 57.3).toFixed(0)}deg | holding ${(V.vLong * 3.6).toFixed(0)} km/h`);
-  });
-
-  // can you still hold a slide off-road, or does it just grip up?
-  rig('dirt'); input.thr = 1; run(6);
-  input.left = 1; input.hand = true; run(0.6); input.hand = false;
-  let held = 0;
-  for (let i = 0; i < 120 * 3; i++) {
-    stepPhysics(1 / 120);
-    const want = clamp(V.slip * 2.2, 0, 1);
-    if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-    if (V.slip > 0.21) held++;
-  }
-  console.log(`  dirt slide held ${(held / (120 * 3) * 100).toFixed(0)}% of 3s, exit ${(V.vLong * 3.6).toFixed(0)} km/h`);
-  console.log('  loose surfaces still slide:', held > 60 ? 'PASS' : 'FAIL');
-
-  console.log('  spray colours: ' + ['road', 'dirt', 'grass', 'rock']
-    .map(n => n + ' ' + (SURF[n].dust ? '#' + SURF[n].dust.toString(16) : 'none')).join(', '));
-  console.log('  unsealed tracks: ' + (DIRT.length ? DIRT[0].w * 2 + 'm wide' : 'none on this map yet'));
-}
-
-console.log('--- throttle control through a slide ---');
-{
-  function slide(thr) {
-    rig('road'); input.thr = 1; run(7);
-    const entry = V.vLong * 3.6;
-    input.left = 1; input.hand = true; run(0.7); input.hand = false;
-    input.thr = thr;
-    let held = 0;
-    for (let i = 0; i < 120 * 3; i++) {
-      stepPhysics(1 / 120);
-      const want = clamp(V.slip * 2.2, 0, 1);
-      if (V.vLat > 0) { input.right = want; input.left = 0; } else { input.left = want; input.right = 0; }
-      if (V.slip > 0.21) held++;
-    }
-    return { entry: entry, exit: V.vLong * 3.6, held: held / (120 * 3) * 100 };
-  }
-  const on = slide(1), off = slide(0), part = slide(0.45);
-  console.log(`  full throttle:    ${on.entry.toFixed(0)} -> ${on.exit.toFixed(0)} km/h (${(on.exit / on.entry * 100).toFixed(0)}%), sideways ${on.held.toFixed(0)}%`);
-  console.log(`  half throttle:    ${part.entry.toFixed(0)} -> ${part.exit.toFixed(0)} km/h (${(part.exit / part.entry * 100).toFixed(0)}%)`);
-  console.log(`  off the throttle: ${off.entry.toFixed(0)} -> ${off.exit.toFixed(0)} km/h (${(off.exit / off.entry * 100).toFixed(0)}%)`);
-  console.log('  coasting bleeds speed in a slide:', off.exit < on.exit * 0.8 ? 'PASS' : 'FAIL');
-  console.log('  throttle is the difference:', part.exit > off.exit && part.exit < on.exit ? 'PASS' : 'FAIL');
-
-  // straight-line coasting should still lose more than a slide does per second
-  rig('road'); input.thr = 1; run(7);
-  const v0 = V.vLong * 3.6;
-  input.thr = 0; run(3);
-  console.log(`  straight-line coast: ${v0.toFixed(0)} -> ${(V.vLong * 3.6).toFixed(0)} km/h`);
-}
-
-console.log('--- how willing each car is to slide ---');
-{
-  const ladder = CARS.slice().sort((a, b) => a.lvl - b.lvl);
-  ladder.forEach(c => {
-    surfaceAt = () => SURF.road;
-    spec = c; autoBox = true;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0;
-    V.yawRate = 0; V.gear = 1; V.rpm = c.idle; V.gripRMem = 0;
-    input.thr = 1; input.brk = 0; input.left = 0; input.right = 0; input.hand = false; input.boost = false;
-    for (let i = 0; i < 120 * 7; i++) { stepPhysics(1 / 120); if (Math.abs(V.z) > 300) V.z = 0; }
-    input.left = 1; input.hand = true;
-    for (let i = 0; i < 84; i++) stepPhysics(1 / 120);
-    input.hand = false; input.left = 0;
-    let peak = 0, held = 0;
-    for (let i = 0; i < 120 * 3; i++) {
-      stepPhysics(1 / 120);
-      peak = Math.max(peak, V.slip);
-      if (V.slip > 0.21) held++;
-    }
-    console.log(`  L${String(c.lvl).padStart(2)} ${c.name.padEnd(24)} stab ${(c.stab || 1).toFixed(2)}` +
-      `  grip ${c.grip.toFixed(2)}  peak slip ${(peak * 57.3).toFixed(0)}deg  sideways ${(held / (120 * 3) * 100).toFixed(0)}%`);
-  });
-  surfaceAt = realSurface;
-}
-
-console.log('--- a slide can never create speed ---');
-{
-  function slalom(car, period) {
-    surfaceAt = () => SURF.road;
-    spec = car; autoBox = true;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0;
-    V.yawRate = 0; V.gear = 1; V.rpm = car.idle; V.gripRMem = 0;
-    input.thr = 1; input.brk = 0; input.left = 0; input.right = 0;
-    input.hand = false; input.clutch = false; input.boost = false;
-    let peak = 0;
-    for (let i = 0; i < 120 * 45; i++) {
-      const ph = Math.sin(i / 120 * Math.PI * 2 / period);
-      input.left = ph > 0 ? 1 : 0; input.right = ph < 0 ? 1 : 0;
-      stepPhysics(1 / 120);
-      if (Math.abs(V.z) > 300) V.z = 0;
-      peak = Math.max(peak, V.vLong * 3.6);
-    }
-    return peak;
-  }
-  let over = 0;
-  [CARS[2], CARS[0], CARS[9], CARS[5]].forEach(c => {
-    [1.0, 1.6, 2.4].forEach(period => {
-      const p = slalom(c, period);
-      if (p > c.topKmh) { over++; console.log(`    ${c.name} at ${period}s: ${p.toFixed(0)} km/h vs a ${c.topKmh} top speed`); }
-    });
-  });
-  console.log('  slaloming never beats the car top speed:', over === 0 ? 'PASS' : `FAIL (${over} cases)`);
-
-  // and a single flick must not leave you faster than you entered
-  rig('road'); input.thr = 1; run(8);
-  const before = Math.hypot(V.vLong, V.vLat);
-  input.left = 1; run(0.5); input.left = 0; input.right = 1; run(0.5); input.right = 0;
-  const after = Math.hypot(V.vLong, V.vLat);
-  console.log(`  flick left-right at speed: ${(before * 3.6).toFixed(0)} -> ${(after * 3.6).toFixed(0)} km/h`);
-  console.log('  a flick does not add speed:', after <= before * 1.02 ? 'PASS' : 'FAIL');
-  surfaceAt = realSurface;
 }
 
 console.log('--- the new map plate ---');
@@ -1583,7 +1018,6 @@ console.log('--- guard rails, forest and viewpoint ---');
   const inst = makeInstancers();
   const grp = new Obj();
   mountainProps(grp, inst);
-  buildColliderGrid();
   let railLen = 0;
   RAIL_SEGS.forEach(() => { railLen += 7; });
   const roadLen = MPATHS.reduce((s, p) => s + p.len, 0);
@@ -1609,42 +1043,7 @@ console.log('--- guard rails, forest and viewpoint ---');
   let treeOnPlaza = inst.trunk.filter(t => Math.hypot(t.x - PLAZA.x, t.z - PLAZA.z) < PLAZA.r).length;
   console.log('  viewpoint kept clear:', treeOnPlaza === 0 ? 'PASS' : 'FAIL');
 
-  // hit a rail gently, then hard
-  const seg = RAIL_SEGS[Math.floor(RAIL_SEGS.length / 2)];
-  const c = seg.cols[0];
-  function hit(speed) {
-    seg.broken = false; seg.cols.forEach(q => { q.broken = false; });
-    rig('road'); surfaceAt = realSurface;
-    colliders.length = 0; colliders.push(c); buildColliderGrid();
-    const nx = MTN.x - c.x, nz = MTN.z - c.z, L = Math.hypot(nx, nz);
-    // come at the rail from the road side
-    V.x = c.x + nx / L * 8; V.z = c.z + nz / L * 8; V.y = c.y0;
-    V.yaw = Math.atan2(-nx, -nz);
-    V.vLong = speed; V.vx = Math.sin(V.yaw) * speed; V.vz = Math.cos(V.yaw) * speed; V.gear = 3;
-    input.thr = 0;
-    let closest = 1e9;
-    for (let i = 0; i < 120; i++) {
-      stepPhysics(1 / 120);
-      closest = Math.min(closest, Math.hypot(V.x - c.x, V.z - c.z));
-    }
-    return { broke: !!seg.broken, closest: closest, left: Math.hypot(V.vx, V.vz) * 3.6 };
-  }
-  const soft = hit(8), hard = hit(30);
-  console.log(`  brushed at 29 km/h: ${soft.broke ? 'broke' : 'held'}, stopped ${soft.closest.toFixed(1)} m from it`);
-  console.log(`  hit at 108 km/h: ${hard.broke ? 'broke' : 'held'}, carried on at ${hard.left.toFixed(0)} km/h`);
-  console.log('  holds a gentle knock:', !soft.broke ? 'PASS' : 'FAIL');
-  console.log('  gives way to a big one:', hard.broke ? 'PASS' : 'FAIL');
-
-  // a rail on the lap above must not stop a car on the lap below
-  rig('road'); surfaceAt = realSurface;
-  colliders.length = 0;
-  const high = { x: 0, z: 30, hw: 1.1, hd: 1.1, h: 60, y0: 58.6, rail: true, seg: { cols: [], parts: [] } };
-  high.seg.cols.push(high);
-  colliders.push(high); buildColliderGrid();
-  V.x = 0; V.z = 0; V.y = 10; V.yaw = 0; V.vLong = 15; V.vz = 15; V.gear = 3;
-  run(3);
-  console.log('  drives under a rail on the lap above:', V.z > 35 ? 'PASS' : 'FAIL');
-  colliders.length = 0; buildColliderGrid();
+  // (rails holding, breaking, and not blocking the lap below are physics-suite.js checks)
 }
 
 console.log('--- progression, spread and the summit finale ---');
@@ -1711,56 +1110,6 @@ console.log('--- progression, spread and the summit finale ---');
   console.log(`  torii legs ${(g.span * 2).toFixed(0)} m apart, each ${legRoad.toFixed(1)} m clear of the road centre;` +
     ` lintel at ${(Math.acos(cos) * 57.3).toFixed(0)} deg to the road`);
   console.log('  gate spans the road:', legRoad > MTN.roadW && Math.acos(cos) * 57.3 > 80 ? 'PASS' : 'FAIL');
-}
-
-console.log('--- drift controller: steering sets the line ---');
-{
-  surfaceAt = () => SURF.road;
-  const velDir = () => Math.atan2(V.vx, V.vz);
-  const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
-  function enter(car) {
-    rig('road'); spec = car; surfaceAt = () => SURF.road;
-    V.driftCtl = false;
-    input.thr = 1; run(6);
-    input.left = 1; input.hand = true; run(0.5); input.hand = false;
-  }
-  function phase(sec, into, thr) {
-    input.thr = thr;
-    const a0 = velDir(); let slip = 0, n = 0;
-    const steps = Math.round(sec * 120);
-    for (let i = 0; i < steps; i++) {
-      input.left = into > 0 ? into : 0; input.right = into < 0 ? -into : 0;
-      stepPhysics(1 / 120); slip += V.slip; n++;
-    }
-    return { rate: wrap(velDir() - a0) * 57.3 / sec, slip: slip / n * 57.3, end: V.slip * 57.3, on: V.driftCtl };
-  }
-  [CARS[2], CARS[8]].forEach(car => {
-    enter(car);
-    const mid = phase(2, 0.6, 0.8), none = phase(1.5, 0, 0.8), full = phase(1.5, 1, 0.8);
-    console.log(`  ${car.name}: path turns ${mid.rate.toFixed(0)} deg/s at 60%, ${full.rate.toFixed(0)} at 100%,` +
-      ` ${none.rate.toFixed(0)} with the wheel centred; angle ${mid.slip.toFixed(0)}/${none.slip.toFixed(0)}/${full.slip.toFixed(0)} deg`);
-    console.log('    more input turns harder:', full.rate > mid.rate * 1.2 ? 'PASS' : 'FAIL');
-    console.log('    centred wheel goes straight on:', Math.abs(none.rate) < 10 ? 'PASS' : 'FAIL');
-    console.log('    and stays sideways doing it:', none.slip > 18 ? 'PASS' : 'FAIL');
-    // how a player gets out: a stab of opposite lock, then straighten up
-    let ended = false, minSlip = 99;
-    for (let i = 0; i < 120 * 0.6; i++) {
-      input.left = 0; input.right = 1; input.thr = 0.4;
-      stepPhysics(1 / 120);
-      if (!V.driftCtl) ended = true;
-      minSlip = Math.min(minSlip, V.slip * 57.3);
-    }
-    const settle = phase(1.2, 0, 0.5);
-    console.log(`    opposite lock then centre: drift ${ended ? 'ended' : 'held'}, lowest angle ${minSlip.toFixed(0)} deg,` +
-      ` settles at ${settle.end.toFixed(0)} deg ${settle.on ? '(drifting)' : '(gripping)'}`);
-    console.log('    opposite lock gets you out:', ended && !settle.on && settle.end < 10 ? 'PASS' : 'FAIL');
-  });
-  // the grand tourers keep ordinary physics
-  enter(CARS[9]);
-  let ever = false;
-  for (let i = 0; i < 240; i++) { input.left = 0.6; stepPhysics(1 / 120); if (V.driftCtl) ever = true; }
-  console.log('  R35 and LFA never use the drift controller:', !ever && CARS[5].driftCtrl === false ? 'PASS' : 'FAIL');
-  surfaceAt = realSurface;
 }
 
 console.log('--- the race circuit ---');
@@ -2009,68 +1358,6 @@ console.log('--- credits ---');
   // names must not leak back in through the credits text
   const jp = /[\u3000-\u30ff\u4e00-\u9fff]/;
   console.log('  credits carry no stray characters:', !jp.test(html2) ? 'PASS' : 'FAIL');
-}
-
-console.log('--- wheels in a slide, and off-road ability ---');
-{
-  surfaceAt = () => SURF.road;
-  rig('road'); spec = CARS[2];
-  input.thr = 1; run(6);
-  input.left = 1; input.hand = true; run(0.5); input.hand = false;
-  // hold the slide with the wheel centred: the car runs on at an angle
-  let held = 0, n = 0, sumVis = 0, sumSlip = 0;
-  for (let i = 0; i < 120 * 2; i++) { input.left = 0; input.right = 0; stepPhysics(1 / 120);
-    if (V.slip > 0.2) { held++; sumVis += V.steerVis; sumSlip += Math.atan2(V.vLat, Math.abs(V.vLong)); } n++; }
-  const slideDir = Math.sign(sumSlip);
-  console.log(`  sliding at ${(Math.abs(sumSlip / held) * 57.3).toFixed(0)} deg: front wheels sit at ` +
-    `${(sumVis / held * 57.3).toFixed(0)} deg`);
-  console.log('  wheels point into opposite lock:', Math.sign(sumVis) === slideDir && Math.abs(sumVis / held) > 0.08 ? 'PASS' : 'FAIL');
-  // now rotate the car hard: the wheels should come back toward straight
-  let sumTurn = 0, m = 0;
-  for (let i = 0; i < 120; i++) { input.left = 1; stepPhysics(1 / 120); sumTurn += Math.abs(V.steerVis); m++; }
-  console.log(`  while the car is rotating: ${(sumTurn / m * 57.3).toFixed(0)} deg of lock`);
-  console.log('  wheels straighten as the car comes round:', sumTurn / m < Math.abs(sumVis / held) ? 'PASS' : 'FAIL');
-  // grip driving is unaffected
-  rig('road'); input.thr = 0.4; input.left = 0.5; run(2);
-  console.log('  normal cornering still follows the wheel:', Math.abs(V.steerVis - V.steer) < 0.05 ? 'PASS' : 'FAIL');
-
-  console.log('  40-100 km/h on dirt:');
-  const dirtRun = car => {
-    surfaceAt = () => SURF.dirt;
-    spec = car; autoBox = true;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 40 / 3.6; V.vLong = 40 / 3.6; V.vLat = 0;
-    V.yawRate = 0; V.gear = 2; V.rpm = car.redline * 0.5; V.spPrev = 0; V.steerVis = 0;
-    input.thr = 1; input.brk = 0; input.left = 0; input.right = 0; input.hand = false; input.boost = false;
-    let t = 0;
-    while (t < 30 && V.vLong * 3.6 < 100) { stepPhysics(1 / 120); t += 1 / 120; if (Math.abs(V.z) > 300) V.z = 0; }
-    return t;
-  };
-  const evo = CARS.find(c => c.name.indexOf('Talon') >= 0);
-  [CARS[2], CARS[0], evo, CARS[5]].forEach(c => {
-    console.log(`    ${c.name.padEnd(26)} ${dirtRun(c).toFixed(2)}s   (off-road factor ${(c.offroad || 1).toFixed(2)})`);
-  });
-  // cornering off tarmac, not just acceleration
-  const dirtCorner = car => {
-    surfaceAt = () => SURF.dirt;
-    spec = car; autoBox = true;
-    V.x = 0; V.z = 0; V.y = 0; V.yaw = 0; V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0; V.yawRate = 0;
-    V.gear = 1; V.rpm = car.idle; V.gripRMem = 0; V.spPrev = 0; V.steerVis = 0;
-    input.thr = 1; input.brk = 0; input.left = 0; input.right = 0; input.hand = false; input.boost = false;
-    for (let i = 0; i < 120 * 7; i++) { stepPhysics(1 / 120); if (Math.abs(V.z) > 300) V.z = 0; }
-    input.thr = 0.5; input.left = 0.5;
-    let g = 0, n2 = 0;
-    for (let i = 0; i < 120 * 3; i++) { stepPhysics(1 / 120); g += Math.abs(V.yawRate * V.vLong) / 9.81; n2++; }
-    return g / n2;
-  };
-  console.log('  cornering on dirt at half lock:');
-  [CARS[2], CARS[0], evo, CARS[5]].forEach(c => console.log(`    ${c.name.padEnd(26)} ${dirtCorner(c).toFixed(2)}g`));
-  const evoG = dirtCorner(evo);
-  console.log('  the rally car also corners best on dirt:',
-    evoG > Math.max(dirtCorner(CARS[0]), dirtCorner(CARS[5])) * 0.95 ? 'PASS' : 'FAIL');
-  const others = [CARS[2], CARS[0], CARS[5]].map(dirtRun);
-  const evoT = dirtRun(evo);
-  console.log('  the rally car is the quickest off tarmac:', evoT < Math.min.apply(null, others) ? 'PASS' : 'FAIL');
-  surfaceAt = realSurface;
 }
 
 console.log('--- measuring models accurately ---');

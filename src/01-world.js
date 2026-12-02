@@ -8,37 +8,54 @@
 /* Tuning constants. Press T in dev mode to adjust them live; "Copy JSON"
    returns a replacement for this block. */
 const TUNE = {
-  grip: {
-    base: 1.95, front: 0.56, rear: 0.67, downforce: 0.35,
-    stiffFront: 62, stiffRear: 72,
-    falloffFront: 0.16, falloffRear: 0.5
-  },
   steer: { lockLow: 0.46, lockHigh: 0.24, lockFade: 26, rate: 9, counterRate: 14 },
   drift: {
-    redirect: 3.0, scrub: 0.05, recover: 4, recoverBand: 0.55,
-    coastCarry: 0, coastDrag: 0, slideGrip: 0.26, slideSlip: 0.18,
-    ctrlEnter: 0.26, ctrlExit: 0.12, ctrlTurn: 1.1, ctrlUnwind: 1.6,
-    ctrlAngle: 0.5, ctrlHold: 3, ctrlYawRate: 6, ctrlBlend: 0.9, ctrlSettle: 0.2,
-    visCounter: 1.25, visTurn: 1.1, visRate: 9, yawDamp: 0.9,
-    autoSettle: 4.5, counterTrust: 0.02, liftHold: 0.55,
-    maxYawDiv: 5, maxYawFloor: 1.6, maxYawCeil: 2.6,
-    catchAngle: 0.95, catchStrength: 2.6, handbrakeRear: 0.3
+    slideSlip: 0.18, recoverBand: 0.55, catchAngle: 0.95,
+    maxYawDiv: 5, maxYawFloor: 1.6, maxYawCeil: 2.6, visCounter: 1.25, visRate: 9
   },
-  power: { torqueScale: 1, brakeForce: 15, dragCd: 0.36, rollResist: 1.1, reverseMax: 11, slopeGravity: 1 },
+  power: { torqueScale: 1, brakeForce: 15, dragCd: 0.36, rollResist: 1.1, reverseMax: 11 },
   surface: { road: 1, dirt: 0.76, grass: 0.58, walk: 0.8, rock: 0.64 },
   camera: { dist: 11.2, height: 3.6, lookHeight: 2.5, fov: 60, lag: 7, shake: 1,
             speedPull: 0.12, fovGain: 5, fpHeight: 0.95, fpFovGain: 3,
-            driftLean: 0.16, bodyRoll: 0.45, mouseSpeed: 0.9, recentre: 3.2 },
-  look: { exposure: 1.14, sun: 1.85, ambient: 0.46, fog: 0.00122, windows: 1.05, neon: 1.5,
-          timeOfDay: 9.5, dayLength: 420 },
+            driftLean: 0.16, mouseSpeed: 0.9, recentre: 3.2 },
+  look: { exposure: 1.14, sun: 1.85, moon: 0.32, ambient: 0.46, fog: 0.00122, windows: 0.7, neon: 2.3,
+          bloom: 0.6, bloomRadius: 0.45, bloomCut: 1.0, dayExposure: 2.0, street: 1.0,
+          wet: 0.75, timeOfDay: 20.5, dayLength: 420 },
   game: { fare: 1, timeAllowance: 1, driftScore: 2.6, driftXp: 0.2, driftCash: 1.0 },
   world: { carScale: 2.0, minimapSpan: 520, railBreak: 17 },
-  nitro: { power: 1.55, drain: 0.42, refill: 0.055, driftGain: 0.00035 }
+  nitro: { power: 1.55, drain: 0.42, refill: 0.055, driftGain: 0.00035 },
+  /* The Rapier car (src/03-physics.js). World units are metres with the cars
+     drawn at carScale, so gravity is scaled to match and things fall at a
+     pace that looks right for their size. */
+  car: {
+    gravity: 19.6, suspStiff: 40, suspComp: 3.6, suspRelax: 4.6, suspRest: 0.36, suspTravel: 0.32,
+    // Realistic handling (see HANDLING in 03-physics.js): about 1 g of grip
+    gripFront: 1.25, gripRear: 1.35, sideStiff: 1.0, handGrip: 0.55, handSide: 0.3,
+    engineScale: 1, brakeScale: 1, downforce: 0.9, comHeight: 0.7,
+    slideHold: 0.55, slideCarry: 2.2, yawAssist: 2.4, spinCatch: 2.6, airDamp: 0.6,
+    slideGrip: 1, spinLoss: 0.35, yawCap: 1, looseness: 0, counterLock: 0.6,
+    pedalRise: 0.25, pedalFall: 0.12, spinRevs: 0.9, driftDrive: 1, driftMomentum: 0,
+    driftAssist: 0, driftKick: 0, driftEnter: 0.26, driftAngle: 0.5, driftHold: 3, driftTurn: 1.1
+  }
 };
 const TUNE_DEFAULTS = JSON.parse(JSON.stringify(TUNE));
 
 /* Materials the look sliders need to reach. */
-const MATS = { windows: [], neon: [] };
+const MATS = { windows: [], neon: [], roads: [], bulbs: [] };
+
+/* Asphalt dries by day and reads wet after dark: rougher and dull at noon,
+   glossy enough at night to pick up neon and headlights. updateTimeOfDay
+   drives it. */
+function wetRoad(mat) {
+  if (!mat.userData) mat.userData = {};
+  mat.userData.dryRough = mat.roughness;
+  mat.envMap = ENV;
+  // puddles and polished tracks: the roughness map shares the colour map's
+  // UV transform, so the clone made for the circuit lines up as well
+  if (TEX.asphaltRough && mat.map && TEX.asphalt && mat.map.image === TEX.asphalt.image) mat.roughnessMap = TEX.asphaltRough;
+  MATS.roads.push(mat);
+  return mat;
+}
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
@@ -427,14 +444,6 @@ function terrainH(x, z) {
   if (m) return Math.max(0, m.h);
   return pavementH(x, z);
 }
-function terrainNormal(x, z) {
-  const e = 1.6;
-  const hL = terrainH(x - e, z), hR = terrainH(x + e, z);
-  const hD = terrainH(x, z - e), hU = terrainH(x, z + e);
-  const n = new THREE.Vector3(hL - hR, 2 * e, hD - hU);
-  n.normalize();
-  return n;
-}
 
 /* ---------- surface classification ---------- */
 /* rear: how much extra the back axle gives up on this surface — loose ground
@@ -467,7 +476,34 @@ function onAnyPath(x, z, pad) {
 /* ============================================================
    Scene, sky and lighting
    ============================================================ */
-let renderer, scene, camera, sunLight, hemiLight, world, skyMesh;
+let renderer, scene, camera, sunLight, hemiLight, rimLight, moonDisc, world, skyMesh;
+let composer = null, bloomPass = null;
+/* Physical light units: the old (legacy) intensities times pi. */
+const LUX = Math.PI;
+
+/* Colour textures are sRGB; data textures (roughness, puddles) are not.
+   Every map drawn to a canvas starts with no colour space, so walk what is
+   in the scene and mark the colour ones. Run after the world is built and
+   whenever a car is rebuilt. */
+function fixColorSpaces(root) {
+  const mark = t => {
+    if (t && t.isTexture && !t.isRenderTargetTexture && t.colorSpace !== THREE.SRGBColorSpace) {
+      t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true;
+    }
+  };
+  root.traverse(o => {
+    if (!o.material) return;
+    [].concat(o.material).forEach(m => {
+      if (m.isShaderMaterial) return;
+      const before = m.map && m.map.colorSpace;
+      mark(m.map); mark(m.emissiveMap);
+      if (m.envMap) mark(m.envMap);
+      if (m.map && before !== m.map.colorSpace) m.needsUpdate = true;
+    });
+  });
+  if (ENV) mark(ENV);
+  if (TEX.asphalt) mark(TEX.asphalt);       // also sampled raw by the road-detail shader
+}
 const COL = {
   grass: 0x7c8a5e, grassDark: 0x616e48, road: 0x1f2126, roadEdge: 0x9c968a,
   walk: 0xc0b8a4, dirt: 0xac8b5c, rock: 0x6c6a5f, rockTop: 0x7b7864,
@@ -545,131 +581,362 @@ function blobs(x, size, n, rLo, rHi, cols, alpha) {
   x.globalAlpha = 1;
 }
 
-function buildTextures() {
-  const S = 256;
-  let c, x;
-
-  // asphalt: dark aggregate with lengthwise wear
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#212328'; x.fillRect(0, 0, S, S);
-  speckle(x, S, 2, ['#1a1c20', '#2a2d33', '#1e2024', '#303339'], 0.25, 0.75);
-  blobs(x, S, 26, 6, 26, ['#1c1e22', '#2b2e34'], 0.3);
-  x.globalAlpha = 0.14;
-  for (let i = 0; i < 40; i++) {
-    x.fillStyle = Math.random() < 0.5 ? '#17191c' : '#34373d';
-    x.fillRect(Math.random() * S, 0, 1 + Math.random() * 2, S);
+/* Layered value noise, cheap to make: a tiny random canvas drawn up with
+   smoothing gives soft blotches; several sizes stacked give the irregular
+   tone real surfaces have. The source wraps its own edge so the result tiles. */
+function noiseLayer(x, W, H, cells, alpha, mode, lo, hi) {
+  const n = cells, src = cnv(n + 1, n + 1), sx = src.getContext('2d');
+  const img = sx.createImageData(n + 1, n + 1), d = img.data;
+  const vals = [];
+  for (let j = 0; j < n; j++) { vals[j] = []; for (let i = 0; i < n; i++) vals[j][i] = lo + Math.random() * (hi - lo); }
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+    const v = vals[j % n][i % n] | 0, k = (j * (n + 1) + i) * 4;
+    d[k] = d[k + 1] = d[k + 2] = v; d[k + 3] = 255;
   }
-  x.globalAlpha = 1;
-  TEX.asphalt = finishTex(c, 3, 1);
+  sx.putImageData(img, 0, 0);
+  x.save();
+  x.globalAlpha = alpha;
+  x.globalCompositeOperation = mode || 'overlay';
+  x.imageSmoothingEnabled = true;
+  const cw = W / n, ch = H / n;
+  x.drawImage(src, 0, 0, n + 1, n + 1, -cw / 2, -ch / 2, W + cw, H + ch);
+  x.restore();
+}
+/* Per-pixel grain: aggregate in asphalt, sand in concrete. */
+function grain(x, W, H, amt, bias) {
+  const img = x.getImageData(0, 0, W, H), d = img.data;
+  for (let k = 0; k < d.length; k += 4) {
+    const r = Math.random();
+    const g = (r - 0.5) * amt + (r > 0.985 ? amt * (bias || 1.2) : 0);
+    d[k] += g; d[k + 1] += g; d[k + 2] += g;
+  }
+  x.putImageData(img, 0, 0);
+}
+function surface(W, H, base, octaves) {
+  const c = cnv(W, H), x = c.getContext('2d');
+  x.fillStyle = base; x.fillRect(0, 0, W, H);
+  (octaves || [[4, 0.35], [12, 0.3], [40, 0.22]]).forEach(([n, a]) => noiseLayer(x, W, H, n, a, 'overlay', 60, 196));
+  return { c, x };
+}
+/* A crack: a wandering hairline with a faint lighter lip. */
+function crack(x, sx, sy, len, ang, col) {
+  x.strokeStyle = col || 'rgba(8,8,10,0.55)'; x.lineWidth = 1 + Math.random();
+  x.beginPath(); x.moveTo(sx, sy);
+  let px = sx, py = sy;
+  for (let i = 0; i < len; i++) {
+    ang += (Math.random() - 0.5) * 0.9;
+    px += Math.cos(ang) * 4; py += Math.sin(ang) * 4;
+    x.lineTo(px, py);
+    if (Math.random() < 0.06) crack(x, px, py, len * 0.3 | 0, ang + (Math.random() < 0.5 ? 1 : -1), col);
+  }
+  x.stroke();
+}
+function stain(x, cx, cy, r, col, a) {
+  const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+  g.addColorStop(0, col.replace('A', a)); g.addColorStop(1, col.replace('A', 0));
+  x.fillStyle = g; x.beginPath(); x.ellipse(cx, cy, r, r * (0.5 + Math.random() * 0.5), Math.random() * TAU, 0, TAU); x.fill();
+}
 
-  // race kerb: alternating red and white blocks, one pair per texture repeat
-  c = cnv(128, 32); x = c.getContext('2d');
-  x.fillStyle = '#d8342c'; x.fillRect(0, 0, 64, 32);
-  x.fillStyle = '#f2f0ea'; x.fillRect(64, 0, 64, 32);
-  x.globalAlpha = 0.18; x.fillStyle = '#000';
-  x.fillRect(0, 0, 128, 3); x.fillRect(62, 0, 2, 32); x.fillRect(126, 0, 2, 32);
-  x.globalAlpha = 1;
+function buildTextures() {
+  const S = 512;
+  let c, x, s;
+
+  /* asphalt: v runs along the road, u across. Fine aggregate, darker polished
+     tyre tracks, crack lines, a patched repair, and oil down the lane centres.
+     A matching roughness map makes the oily, worn and dipped parts smoother,
+     so a wet road shines in its puddles instead of evenly. */
+  s = surface(S, S, '#2e2f32', [[3, 0.3], [10, 0.28], [36, 0.25], [120, 0.2]]); c = s.c; x = s.x;
+  grain(x, S, S, 34, 1.6);
+  const rc = cnv(S), rx = rc.getContext('2d');           // roughness: white = rough
+  rx.fillStyle = '#d6d6d6'; rx.fillRect(0, 0, S, S);
+  noiseLayer(rx, S, S, 6, 0.6, 'overlay', 40, 220);
+  [0.17, 0.33, 0.67, 0.83].forEach(u => {                  // tyre tracks, two lanes
+    const g = x.createLinearGradient((u - 0.07) * S, 0, (u + 0.07) * S, 0);
+    g.addColorStop(0, 'rgba(10,10,12,0)'); g.addColorStop(0.5, 'rgba(10,10,12,0.28)'); g.addColorStop(1, 'rgba(10,10,12,0)');
+    x.fillStyle = g; x.fillRect((u - 0.07) * S, 0, 0.14 * S, S);
+    const r = rx.createLinearGradient((u - 0.07) * S, 0, (u + 0.07) * S, 0);
+    r.addColorStop(0, 'rgba(0,0,0,0)'); r.addColorStop(0.5, 'rgba(60,60,60,0.55)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+    rx.fillStyle = r; rx.fillRect((u - 0.07) * S, 0, 0.14 * S, S);
+  });
+  [0.25, 0.75].forEach(u => {                              // oil drip down each lane
+    for (let i = 0; i < 9; i++) stain(x, u * S + (Math.random() - 0.5) * 30, Math.random() * S, 10 + Math.random() * 26, 'rgba(6,6,8,A)', 0.4);
+  });
+  for (let i = 0; i < 3; i++) {                            // a patched repair
+    const pw = 60 + Math.random() * 120, ph = 40 + Math.random() * 160, px = Math.random() * (S - pw), py = Math.random() * S;
+    x.fillStyle = 'rgba(18,18,20,0.45)'; x.fillRect(px, py, pw, ph);
+    x.strokeStyle = 'rgba(70,70,72,0.4)'; x.lineWidth = 2; x.strokeRect(px, py, pw, ph);
+    rx.fillStyle = 'rgba(255,255,255,0.4)'; rx.fillRect(px, py, pw, ph);
+  }
+  for (let i = 0; i < 7; i++) crack(x, Math.random() * S, Math.random() * S, 10 + Math.random() * 30, Math.random() * TAU);
+  for (let i = 0; i < 6; i++) {                            // puddles in the dips
+    const px = Math.random() * S, py = Math.random() * S, pr = 16 + Math.random() * 46;
+    stain(rx, px, py, pr, 'rgba(0,0,0,A)', 0.95);
+    stain(x, px, py, pr, 'rgba(4,5,8,A)', 0.35);
+  }
+  TEX.asphalt = finishTex(c, 3, 1);
+  TEX.asphaltRough = finishTex(rc, 3, 1);
+
+  // race kerb: painted concrete, worn where cars ride it
+  c = cnv(256, 64); x = c.getContext('2d');
+  x.fillStyle = '#c3302a'; x.fillRect(0, 0, 128, 64);
+  x.fillStyle = '#e8e6df'; x.fillRect(128, 0, 128, 64);
+  noiseLayer(x, 256, 64, 8, 0.35, 'overlay', 60, 200);
+  grain(x, 256, 64, 26);
+  x.fillStyle = 'rgba(20,20,22,0.3)';
+  for (let i = 0; i < 40; i++) x.fillRect(Math.random() * 256, Math.random() * 64, 6 + Math.random() * 30, 1.5);
+  x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(0, 0, 256, 4); x.fillRect(126, 0, 3, 64); x.fillRect(253, 0, 3, 64);
   TEX.kerbStripe = finishTex(c, 1, 1);
 
-  // run-off apron: pale poured concrete in bays with expansion joints
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#a9a69f'; x.fillRect(0, 0, S, S);
-  speckle(x, S, 2, ['#9f9c95', '#b4b1aa', '#a3a099'], 0.2, 0.6);
-  blobs(x, S, 14, 10, 40, ['#9a978f', '#b6b3ac'], 0.18);
-  x.fillStyle = '#7f7c76';
-  x.fillRect(0, 0, S, 2); x.fillRect(0, 0, 2, S);
+  // run-off apron: poured concrete bays with sawn joints and tyre marks
+  s = surface(S, S, '#a7a49d'); c = s.c; x = s.x;
+  grain(x, S, S, 22);
+  x.fillStyle = 'rgba(60,58,54,0.7)'; x.fillRect(0, 0, S, 3); x.fillRect(0, 0, 3, S);
+  x.fillStyle = 'rgba(230,228,222,0.35)'; x.fillRect(0, 3, S, 1); x.fillRect(3, 0, 1, S);
+  for (let i = 0; i < 4; i++) crack(x, Math.random() * S, Math.random() * S, 12 + Math.random() * 24, Math.random() * TAU, 'rgba(50,48,44,0.45)');
   TEX.apron = finishTex(c, 1, 1);
 
-  // paving: square slabs, a little weathered
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#8f8a80'; x.fillRect(0, 0, S, S);
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
-    const v = 128 + Math.floor(Math.random() * 18) - 9;
-    x.fillStyle = 'rgb(' + (v + 12) + ',' + (v + 8) + ',' + v + ')';
-    x.fillRect(i * 64 + 2, j * 64 + 2, 60, 60);
+  /* paving and sidewalk: concrete slabs, each its own tone, with grooved
+     joints (dark line, light lip), chewing-gum spots, and rain staining. */
+  function slabs(base, n, rough) {
+    const sf = surface(S, S, base); const xx = sf.x;
+    const step = S / n;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      xx.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,' + (Math.random() * 0.09).toFixed(3) + ')'
+        : 'rgba(255,255,255,' + (Math.random() * 0.07).toFixed(3) + ')';
+      xx.fillRect(i * step, j * step, step, step);
+    }
+    grain(xx, S, S, rough);
+    for (let k = 0; k <= n; k++) {
+      xx.fillStyle = 'rgba(40,38,34,0.65)'; xx.fillRect(k * step - 1, 0, 2.5, S); xx.fillRect(0, k * step - 1, S, 2.5);
+      xx.fillStyle = 'rgba(240,236,228,0.25)'; xx.fillRect(k * step + 1.5, 0, 1, S); xx.fillRect(0, k * step + 1.5, S, 1);
+    }
+    for (let i = 0; i < 30; i++) {
+      xx.fillStyle = 'rgba(' + (Math.random() < 0.5 ? '40,40,40' : '210,206,198') + ',0.5)';
+      xx.beginPath(); xx.arc(Math.random() * S, Math.random() * S, 1.5 + Math.random() * 3, 0, TAU); xx.fill();
+    }
+    for (let i = 0; i < 8; i++) stain(xx, Math.random() * S, Math.random() * S, 20 + Math.random() * 60, 'rgba(50,46,40,A)', 0.16);
+    if (Math.random() < 2) crack(xx, Math.random() * S, Math.random() * S, 16, Math.random() * TAU, 'rgba(40,38,34,0.5)');
+    return sf.c;
   }
-  speckle(x, S, 2, ['#77736b', '#9d988e'], 0.08, 0.3);
-  TEX.paving = finishTex(c, 1, 1);
+  TEX.paving = finishTex(slabs('#8f8a82', 4, 26), 1, 1);
+  TEX.walk = finishTex(slabs('#b5afa4', 4, 22), 2, 1);
 
-  // grass
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#6b7f4e'; x.fillRect(0, 0, S, S);
-  blobs(x, S, 90, 8, 40, ['#5f7446', '#778b58', '#586b40', '#7d9160'], 0.5);
-  speckle(x, S, 3, ['#5c7043', '#788c59', '#657949'], 0.2, 0.55);
+  // grass: mottled turf with blade strokes and bare patches
+  s = surface(S, S, '#55683c', [[4, 0.4], [14, 0.35], [48, 0.3]]); c = s.c; x = s.x;
+  for (let i = 0; i < 9000; i++) {
+    const gx = Math.random() * S, gy = Math.random() * S, l = 3 + Math.random() * 6;
+    const t = Math.random();
+    x.strokeStyle = t < 0.4 ? 'rgba(40,58,26,0.5)' : (t < 0.8 ? 'rgba(104,128,66,0.45)' : 'rgba(150,150,90,0.35)');
+    x.lineWidth = 1; x.beginPath(); x.moveTo(gx, gy); x.lineTo(gx + (Math.random() - 0.5) * 3, gy - l); x.stroke();
+  }
+  for (let i = 0; i < 5; i++) stain(x, Math.random() * S, Math.random() * S, 20 + Math.random() * 40, 'rgba(110,92,60,A)', 0.35);
   TEX.grass = finishTex(c, 1, 1);
 
-  // dirt with ruts
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#a6875a'; x.fillRect(0, 0, S, S);
-  blobs(x, S, 60, 5, 26, ['#9a7c50', '#b39566', '#8d7048'], 0.45);
-  speckle(x, S, 2, ['#8f7248', '#bb9d70', '#7d6440'], 0.15, 0.5);
-  x.globalAlpha = 0.2;
-  for (let i = 0; i < 14; i++) { x.fillStyle = '#8a6e45'; x.fillRect(Math.random() * S, 0, 2 + Math.random() * 5, S); }
-  x.globalAlpha = 1;
+  // dirt: packed earth, pebbles, ruts
+  s = surface(S, S, '#8c734e', [[4, 0.4], [16, 0.35], [60, 0.3]]); c = s.c; x = s.x;
+  grain(x, S, S, 30, 1.4);
+  for (let i = 0; i < 400; i++) {
+    x.fillStyle = 'rgba(' + (Math.random() < 0.5 ? '60,50,36' : '170,150,120') + ',0.6)';
+    x.beginPath(); x.ellipse(Math.random() * S, Math.random() * S, 1 + Math.random() * 3, 1 + Math.random() * 2, Math.random() * 3, 0, TAU); x.fill();
+  }
+  [0.3, 0.7].forEach(u => {
+    const g = x.createLinearGradient((u - 0.08) * S, 0, (u + 0.08) * S, 0);
+    g.addColorStop(0, 'rgba(50,38,24,0)'); g.addColorStop(0.5, 'rgba(50,38,24,0.35)'); g.addColorStop(1, 'rgba(50,38,24,0)');
+    x.fillStyle = g; x.fillRect((u - 0.08) * S, 0, 0.16 * S, S);
+  });
   TEX.dirt = finishTex(c, 2, 1);
 
-  // sidewalk concrete with panel joints
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#bcb5a3'; x.fillRect(0, 0, S, S);
-  speckle(x, S, 3, ['#b3ac9a', '#c6bfad', '#aaa392'], 0.2, 0.5);
-  x.strokeStyle = 'rgba(120,114,102,.55)'; x.lineWidth = 2;
-  for (let i = 0; i <= S; i += S / 4) {
-    x.beginPath(); x.moveTo(i, 0); x.lineTo(i, S); x.stroke();
-    x.beginPath(); x.moveTo(0, i); x.lineTo(S, i); x.stroke();
+  // mountain rock: stratified, with lichen
+  s = surface(S, S, '#67645b', [[3, 0.45], [10, 0.4], [34, 0.35], [110, 0.25]]); c = s.c; x = s.x;
+  grain(x, S, S, 30);
+  for (let i = 0; i < 26; i++) {
+    const y0 = Math.random() * S;
+    x.strokeStyle = 'rgba(30,28,24,' + (0.2 + Math.random() * 0.3).toFixed(2) + ')'; x.lineWidth = 1 + Math.random() * 2;
+    x.beginPath(); x.moveTo(0, y0);
+    for (let px = 0; px <= S; px += 16) x.lineTo(px, y0 + Math.sin(px * 0.02 + i) * 6 + (Math.random() - 0.5) * 4);
+    x.stroke();
   }
-  TEX.walk = finishTex(c, 2, 1);
-
-  // mountain rock
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#6d6a5f'; x.fillRect(0, 0, S, S);
-  blobs(x, S, 70, 6, 34, ['#5f5d53', '#7a7769', '#656256'], 0.5);
-  speckle(x, S, 3, ['#5a5850', '#807d6f'], 0.2, 0.5);
+  for (let i = 0; i < 18; i++) stain(x, Math.random() * S, Math.random() * S, 8 + Math.random() * 22, 'rgba(120,128,80,A)', 0.3);
   TEX.rock = finishTex(c, 1, 1);
 
-  // facades: window grid plus an emissive mask of which panes are lit
-  function facade(cols, rows, wall, frame, glass, litRatio) {
-    const W = 256, H = 256;
+  /* Facades. Each window is a recess: shadow under the lintel and down one
+     side, a light sill below, glass that reflects a darker ground and a paler
+     sky, and grime running down the wall from the sill. Lit rooms vary:
+     plain warm light, blinds, drawn curtains, cool office tubes. Floor slabs
+     show as bands. The emissive mask follows the same shapes. */
+  function facade(o) {
+    const W = 512, H = 512;
     const cc = cnv(W, H), xx = cc.getContext('2d');
     const ec = cnv(W, H), ex = ec.getContext('2d');
-    xx.fillStyle = wall; xx.fillRect(0, 0, W, H);
-    speckle(xx, W, 4, [wall, frame], 0.06, 0.18);
-    ex.fillStyle = '#000'; ex.fillRect(0, 0, W, H);
-    const cw = W / cols, ch = H / rows;
-    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-      const px = i * cw + cw * 0.18, py = j * ch + ch * 0.16;
-      const pw = cw * 0.64, ph = ch * 0.6;
-      xx.fillStyle = frame; xx.fillRect(px - 2, py - 2, pw + 4, ph + 4);
-      const lit = Math.random() < litRatio;
-      xx.fillStyle = lit ? '#ffe3ad' : glass;
-      xx.fillRect(px, py, pw, ph);
-      if (lit) {
-        const warm = Math.random();
-        ex.fillStyle = warm < 0.7 ? '#ffd79a' : (warm < 0.88 ? '#cfe4ff' : '#ffb46a');
-        ex.globalAlpha = 0.55 + Math.random() * 0.45;
-        ex.fillRect(px, py, pw, ph);
-        ex.globalAlpha = 1;
+    xx.fillStyle = o.wall; xx.fillRect(0, 0, W, H);
+    noiseLayer(xx, W, H, 3, 0.35, 'overlay', 70, 190);
+    noiseLayer(xx, W, H, 14, 0.25, 'overlay', 70, 190);
+    grain(xx, W, H, 14);
+    if (o.brick) {
+      for (let y = 0; y < H; y += 8) {
+        xx.fillStyle = 'rgba(40,30,26,0.35)'; xx.fillRect(0, y, W, 1.4);
+        for (let bx = (y / 8) % 2 ? 0 : 9; bx < W; bx += 18) {
+          xx.fillRect(bx, y, 1.2, 8);
+          xx.fillStyle = 'rgba(' + (Math.random() < 0.5 ? '0,0,0' : '255,220,200') + ',' + (Math.random() * 0.12).toFixed(2) + ')';
+          xx.fillRect(bx + 1, y + 1.4, 17, 6.6);
+          xx.fillStyle = 'rgba(40,30,26,0.35)';
+        }
       }
     }
-    return { map: finishTex(cc, 1, 1), emissive: finishTex(ec, 1, 1) };
+    if (o.panels) {                       // precast panel joints
+      xx.fillStyle = 'rgba(30,32,36,0.35)';
+      for (let i = 0; i <= o.cols; i++) xx.fillRect(i * W / o.cols - 1, 0, 2, H);
+    }
+    ex.fillStyle = '#000'; ex.fillRect(0, 0, W, H);
+    const cw = W / o.cols, ch = H / o.rows;
+    for (let j = 0; j < o.rows; j++) {
+      // floor slab band
+      xx.fillStyle = o.band || 'rgba(255,255,255,0.06)';
+      xx.fillRect(0, j * ch, W, ch * 0.08);
+      xx.fillStyle = 'rgba(0,0,0,0.18)'; xx.fillRect(0, j * ch + ch * 0.08, W, 1.5);
+    }
+    for (let i = 0; i < o.cols; i++) for (let j = 0; j < o.rows; j++) {
+      const px = i * cw + cw * o.mx, py = j * ch + ch * o.my;
+      const pw = cw * (1 - o.mx * 2), ph = ch * o.wh;
+      // grime streaks from the sill
+      const gg = xx.createLinearGradient(0, py + ph, 0, py + ph + ch * 0.5);
+      gg.addColorStop(0, 'rgba(20,20,22,0.28)'); gg.addColorStop(1, 'rgba(20,20,22,0)');
+      xx.fillStyle = gg;
+      for (let k = 0; k < 4; k++) xx.fillRect(px + Math.random() * pw, py + ph, 2 + Math.random() * 4, ch * (0.2 + Math.random() * 0.35));
+      // frame and recess
+      xx.fillStyle = o.frame; xx.fillRect(px - 3, py - 3, pw + 6, ph + 6);
+      const lit = Math.random() < o.lit;
+      if (lit) {
+        const kind = Math.random();
+        const cool = kind > 0.78;
+        const g2 = xx.createLinearGradient(0, py, 0, py + ph);
+        g2.addColorStop(0, cool ? '#e6f0ff' : '#ffe2a8'); g2.addColorStop(1, cool ? '#9fb4cc' : '#c98a48');
+        xx.fillStyle = g2; xx.fillRect(px, py, pw, ph);
+        ex.globalAlpha = 0.5 + Math.random() * 0.5;
+        ex.fillStyle = cool ? '#d8e8ff' : (Math.random() < 0.8 ? '#ffd394' : '#ffae66');
+        ex.fillRect(px, py, pw, ph);
+        ex.globalAlpha = 1;
+        if (kind < 0.25) {                // blinds
+          for (let by = py; by < py + ph; by += 4) {
+            xx.fillStyle = 'rgba(60,40,20,0.35)'; xx.fillRect(px, by, pw, 1.5);
+            ex.fillStyle = 'rgba(0,0,0,0.5)'; ex.fillRect(px, by, pw, 1.5);
+          }
+        } else if (kind < 0.45) {         // curtains drawn to the sides
+          const cwid = pw * (0.18 + Math.random() * 0.2);
+          xx.fillStyle = 'rgba(120,40,40,0.75)'; xx.fillRect(px, py, cwid, ph); xx.fillRect(px + pw - cwid, py, cwid, ph);
+          ex.fillStyle = 'rgba(0,0,0,0.75)'; ex.fillRect(px, py, cwid, ph); ex.fillRect(px + pw - cwid, py, cwid, ph);
+        }
+        // the room's back wall is darker low down
+        const g3 = ex.createLinearGradient(0, py + ph * 0.5, 0, py + ph);
+        g3.addColorStop(0, 'rgba(0,0,0,0)'); g3.addColorStop(1, 'rgba(0,0,0,0.5)');
+        ex.fillStyle = g3; ex.fillRect(px, py, pw, ph);
+      } else {
+        const g2 = xx.createLinearGradient(0, py, 0, py + ph);
+        g2.addColorStop(0, o.glassTop); g2.addColorStop(0.55, o.glass); g2.addColorStop(1, '#0d1014');
+        xx.fillStyle = g2; xx.fillRect(px, py, pw, ph);
+        // a diagonal reflection sweep
+        xx.save(); xx.beginPath(); xx.rect(px, py, pw, ph); xx.clip();
+        xx.fillStyle = 'rgba(255,255,255,0.07)';
+        xx.beginPath(); xx.moveTo(px + pw * 0.2, py); xx.lineTo(px + pw * 0.5, py); xx.lineTo(px + pw * 0.1, py + ph); xx.lineTo(px - pw * 0.2, py + ph); xx.fill();
+        xx.restore();
+      }
+      // mullions
+      xx.fillStyle = o.frame;
+      if (pw > 30) xx.fillRect(px + pw / 2 - 1.5, py, 3, ph);
+      xx.fillRect(px, py + ph * 0.3, pw, 2);
+      // recess shadow: under the lintel and down the left reveal
+      xx.fillStyle = 'rgba(0,0,0,0.38)'; xx.fillRect(px, py, pw, ph * 0.08); xx.fillRect(px, py, pw * 0.05, ph);
+      ex.fillStyle = 'rgba(0,0,0,0.6)'; ex.fillRect(px, py, pw, ph * 0.08);
+      // sill
+      xx.fillStyle = 'rgba(230,226,218,0.55)'; xx.fillRect(px - 5, py + ph + 2, pw + 10, 3);
+      xx.fillStyle = 'rgba(0,0,0,0.3)'; xx.fillRect(px - 5, py + ph + 5, pw + 10, 2);
+      // the odd air-conditioner box below a window
+      if (o.ac && Math.random() < o.ac) {
+        const aw = pw * 0.35, ah = ch * 0.14, ax = px + Math.random() * (pw - aw), ay = py + ph + 8;
+        xx.fillStyle = '#b9bcc0'; xx.fillRect(ax, ay, aw, ah);
+        xx.fillStyle = 'rgba(0,0,0,0.35)';
+        for (let k = 2; k < aw - 2; k += 3) xx.fillRect(ax + k, ay + 2, 1, ah - 4);
+        xx.fillStyle = 'rgba(0,0,0,0.3)'; xx.fillRect(ax, ay + ah, aw, 3);
+      }
+    }
+    // rain staining from the roofline and dirt at street level
+    for (let i = 0; i < 30; i++) {
+      const g4 = xx.createLinearGradient(0, 0, 0, H * (0.2 + Math.random() * 0.6));
+      g4.addColorStop(0, 'rgba(20,22,24,0.18)'); g4.addColorStop(1, 'rgba(20,22,24,0)');
+      xx.fillStyle = g4; xx.fillRect(Math.random() * W, 0, 3 + Math.random() * 10, H);
+    }
+    const g5 = xx.createLinearGradient(0, H * 0.85, 0, H);
+    g5.addColorStop(0, 'rgba(25,22,18,0)'); g5.addColorStop(1, 'rgba(25,22,18,0.4)');
+    xx.fillStyle = g5; xx.fillRect(0, H * 0.85, W, H * 0.15);
+    return { map: finishTex(cc, 1, 1), emissive: finishTex(ec, 1, 1), cc: cc, ec: ec };
   }
-  TEX.towerTall = facade(6, 15, '#8e97a2', '#6d7580', '#39434f', 0.34);
-  TEX.towerMid = facade(5, 8, '#96a0aa', '#727a85', '#3d4653', 0.30);
-  TEX.towerLow = facade(4, 4, '#9aa3ad', '#757d88', '#404a56', 0.28);
-  TEX.shopFront = facade(3, 2, '#9c8f7d', '#6f6558', '#3a3630', 0.72);
+  // glass-and-steel high rise: tight grid, thin frames, cool glass
+  TEX.towerTall = facade({ cols: 8, rows: 16, wall: '#6f7780', frame: '#3a4048', glass: '#2c3a48', glassTop: '#6d8299',
+    mx: 0.06, my: 0.14, wh: 0.74, lit: 0.3, panels: true, band: 'rgba(200,205,210,0.12)' });
+  // precast concrete mid rise with air conditioners
+  TEX.towerMid = facade({ cols: 5, rows: 8, wall: '#9a958c', frame: '#4a4844', glass: '#2a323a', glassTop: '#5d6c7a',
+    mx: 0.17, my: 0.2, wh: 0.56, lit: 0.3, ac: 0.3, panels: true });
+  // brick walk-up
+  TEX.towerLow = facade({ cols: 4, rows: 4, wall: '#7c4a3a', frame: '#e0dbd0', glass: '#252b31', glassTop: '#56606a',
+    mx: 0.22, my: 0.18, wh: 0.58, lit: 0.32, ac: 0.2, brick: true, band: 'rgba(210,200,185,0.25)' });
 
-  // plaster for houses — no grid, so nothing stretches oddly
-  c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#ddd4c2'; x.fillRect(0, 0, S, S);
-  speckle(x, S, 3, ['#d4cbb8', '#e6ddcb', '#cabfa9'], 0.15, 0.45);
-  blobs(x, S, 24, 8, 30, ['#d2c8b4', '#e8e0ce'], 0.25);
+  /* shop front: an upper floor of flats over a fully glazed ground floor,
+     with a fascia band for the signage. */
+  (function shop() {
+    const W = 512, H = 512;
+    const f = facade({ cols: 3, rows: 2, wall: '#8d8273', frame: '#3d3832', glass: '#2a2e33', glassTop: '#596470',
+      mx: 0.16, my: 0.2, wh: 0.55, lit: 0.6, ac: 0.3 });
+    const xx = f.cc.getContext('2d'), ex = f.ec.getContext('2d');
+    const top = H * 0.5;
+    xx.fillStyle = '#1c1d1f'; xx.fillRect(0, top, W, H - top);
+    xx.fillStyle = '#2b2c2f'; xx.fillRect(0, top, W, H * 0.09);              // fascia
+    xx.fillStyle = 'rgba(255,255,255,0.06)'; xx.fillRect(0, top, W, 3);
+    const gx = W * 0.04, gw = W * 0.92, gy = top + H * 0.13, gh = H * 0.33;
+    const g = xx.createLinearGradient(0, gy, 0, gy + gh);
+    g.addColorStop(0, '#ffe7b8'); g.addColorStop(1, '#a87644');
+    xx.fillStyle = g; xx.fillRect(gx, gy, gw, gh);
+    // shelves and counters as dark silhouettes
+    xx.fillStyle = 'rgba(40,28,18,0.55)';
+    for (let i = 0; i < 3; i++) xx.fillRect(gx, gy + gh * (0.3 + i * 0.22), gw, 3);
+    xx.fillRect(gx + gw * 0.1, gy + gh * 0.65, gw * 0.35, gh * 0.35);
+    // door and glazing bars
+    xx.fillStyle = '#3a3a3c';
+    [0.33, 0.66].forEach(t => xx.fillRect(gx + gw * t - 3, gy, 6, gh));
+    xx.fillRect(gx, gy, gw, 5); xx.fillRect(gx, gy + gh - 6, gw, 6);
+    ex.fillStyle = '#000'; ex.fillRect(0, top, W, H - top);
+    ex.fillStyle = '#ffd9a0'; ex.globalAlpha = 0.95; ex.fillRect(gx, gy, gw, gh); ex.globalAlpha = 1;
+    ex.fillStyle = 'rgba(0,0,0,0.6)';
+    [0.33, 0.66].forEach(t => ex.fillRect(gx + gw * t - 3, gy, 6, gh));
+    f.map.needsUpdate = true; f.emissive.needsUpdate = true;
+    TEX.shopFront = f;
+  })();
+
+  // render for houses: stucco, rain streaks from the eaves, damp at the base
+  s = surface(S, S, '#d2c8b6', [[3, 0.3], [10, 0.25], [40, 0.2]]); c = s.c; x = s.x;
+  grain(x, S, S, 18);
+  for (let i = 0; i < 24; i++) {
+    const g = x.createLinearGradient(0, 0, 0, S * (0.15 + Math.random() * 0.5));
+    g.addColorStop(0, 'rgba(70,64,54,0.2)'); g.addColorStop(1, 'rgba(70,64,54,0)');
+    x.fillStyle = g; x.fillRect(Math.random() * S, 0, 2 + Math.random() * 8, S);
+  }
+  const damp = x.createLinearGradient(0, S * 0.8, 0, S);
+  damp.addColorStop(0, 'rgba(60,56,44,0)'); damp.addColorStop(1, 'rgba(60,56,44,0.35)');
+  x.fillStyle = damp; x.fillRect(0, S * 0.8, S, S * 0.2);
+  for (let i = 0; i < 3; i++) crack(x, Math.random() * S, Math.random() * S, 10, Math.PI / 2 + (Math.random() - 0.5), 'rgba(80,72,60,0.45)');
   TEX.plaster = finishTex(c, 2, 2);
 
-  // roof tiles
+  // roof: overlapping concrete tiles, moss in the courses
   c = cnv(S); x = c.getContext('2d');
-  x.fillStyle = '#454c57'; x.fillRect(0, 0, S, S);
-  x.strokeStyle = 'rgba(28,32,38,.6)'; x.lineWidth = 3;
-  for (let j = 0; j < S; j += 14) { x.beginPath(); x.moveTo(0, j); x.lineTo(S, j); x.stroke(); }
-  speckle(x, S, 4, ['#3e444e', '#4d545f'], 0.12, 0.4);
+  x.fillStyle = '#3e434a'; x.fillRect(0, 0, S, S);
+  for (let j = 0; j < S; j += 18) for (let i = (j / 18) % 2 ? -14 : 0; i < S; i += 28) {
+    const v = 52 + Math.random() * 22 | 0;
+    x.fillStyle = 'rgb(' + v + ',' + (v + 4) + ',' + (v + 10) + ')';
+    x.fillRect(i + 1, j + 1, 26, 16);
+    x.fillStyle = 'rgba(0,0,0,0.4)'; x.fillRect(i + 1, j + 14, 26, 3);
+  }
+  noiseLayer(x, S, S, 6, 0.3, 'overlay', 60, 200);
+  for (let i = 0; i < 20; i++) stain(x, Math.random() * S, Math.random() * S, 6 + Math.random() * 20, 'rgba(90,100,60,A)', 0.35);
+  grain(x, S, S, 16);
   TEX.roof = finishTex(c, 3, 3);
 }
 
@@ -738,6 +1005,23 @@ function buildEnvMap() {
     x.arc(bx, by, r, 0, TAU);
     x.fill();
   }
+
+  // city light just above the horizon: neon signs and sodium lamps, the bands
+  // that run along a car's flank as it passes through town
+  const NEON = ['255,60,170', '40,200,255', '255,150,40', '150,90,255', '90,255,170'];
+  for (let i = 0; i < 34; i++) {
+    const nx = Math.random() * W, ny = H * (0.40 + Math.random() * 0.09);
+    const nw = 18 + Math.random() * 90, nh = 2 + Math.random() * 6;
+    const col = NEON[i % NEON.length];
+    x.fillStyle = 'rgba(' + col + ',' + (0.35 + Math.random() * 0.45).toFixed(2) + ')';
+    x.fillRect(nx, ny, nw, nh);
+    const hg = x.createRadialGradient(nx + nw / 2, ny, 0, nx + nw / 2, ny, nw);
+    hg.addColorStop(0, 'rgba(' + col + ',0.18)'); hg.addColorStop(1, 'rgba(' + col + ',0)');
+    x.fillStyle = hg; x.fillRect(nx - nw, ny - nw, nw * 3, nw * 2);
+  }
+  // a long overhead strip light: the hard streak that slides over a bonnet
+  x.fillStyle = 'rgba(255,255,255,0.8)';
+  x.fillRect(0, H * 0.12, W, 2);
 
   const t = new THREE.CanvasTexture(c);
   t.mapping = THREE.EquirectangularReflectionMapping;
@@ -1062,27 +1346,59 @@ function edgeLines(path, offset, width, y, color, follow) {
   }));
 }
 
+/* Adaptive resolution. Fill rate is what a high-density display costs most:
+   1.85x pixel ratio draws 3.4x the pixels of 1x. Start at up to 1.5x; if
+   frames run long for a moment, step the resolution down, and back up when
+   there is headroom. One running average per frame; acts every few seconds
+   at most, since resizing the drawing buffer is itself a hitch. */
+const QUALITY = { max: 1, min: 0.7, ratio: 1, avg: 16.7, slowFor: 0, fastFor: 0, cool: 0 };
+function updateQuality(frameMs, dt) {
+  if (!renderer) return;
+  QUALITY.avg += (Math.min(frameMs, 100) - QUALITY.avg) * 0.05;
+  QUALITY.cool = Math.max(0, QUALITY.cool - dt);
+  QUALITY.slowFor = QUALITY.avg > 19 ? QUALITY.slowFor + dt : 0;
+  QUALITY.fastFor = QUALITY.avg < 13 ? QUALITY.fastFor + dt : 0;
+  let next = QUALITY.ratio;
+  if (QUALITY.slowFor > 1.5 && QUALITY.ratio > QUALITY.min) next = Math.max(QUALITY.min, QUALITY.ratio - 0.15);
+  else if (QUALITY.fastFor > 5 && QUALITY.ratio < QUALITY.max) next = Math.min(QUALITY.max, QUALITY.ratio + 0.1);
+  if (next !== QUALITY.ratio && QUALITY.cool <= 0) {
+    QUALITY.ratio = next;
+    renderer.setPixelRatio(next);
+    renderer.setSize(innerWidth, innerHeight);
+    resizePost();
+    QUALITY.slowFor = QUALITY.fastFor = 0;
+    QUALITY.cool = 3;
+  }
+}
+
 function initRenderer() {
   const canvas = document.getElementById('scene');
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.85));
+  QUALITY.max = Math.min(devicePixelRatio || 1, 1.5);
+  QUALITY.ratio = QUALITY.max;
+  renderer.setPixelRatio(QUALITY.ratio);
   renderer.setSize(innerWidth, innerHeight);
-  renderer.outputEncoding = THREE.sRGBEncoding;
+  /* Physically based: colours and colour textures are sRGB and are converted
+     to linear for lighting (fixColorSpaces marks the canvas textures); lights
+     are in physical units, which is the old scale times pi (LUX). */
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.useLegacyLights = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = TUNE.look.exposure;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;    // soft PCF costs more for little gain
 
   scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0xb9c8d6, TUNE.look.fog);
 
-  camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 4200);
+  // the night fog hides everything past ~1.8 km, so nothing further is drawn
+  camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.5, 2200);
   camera.position.set(0, 20, 40);
 
-  hemiLight = new THREE.HemisphereLight(0xbcd8f2, 0x4d5836, TUNE.look.ambient);
+  hemiLight = new THREE.HemisphereLight(0xbcd8f2, 0x4d5836, TUNE.look.ambient * LUX);
   scene.add(hemiLight);
 
-  sunLight = new THREE.DirectionalLight(0xffd2a0, TUNE.look.sun);
+  sunLight = new THREE.DirectionalLight(0xffd2a0, TUNE.look.sun * LUX);
   sunLight.position.set(-260, 300, -180);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
@@ -1093,14 +1409,67 @@ function initRenderer() {
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const rim = new THREE.DirectionalLight(0x9fc4ff, 0.28);
-  rim.position.set(220, 140, 260);
-  scene.add(rim);
+  // a cool fill from the opposite side; it fades with the daylight
+  rimLight = new THREE.DirectionalLight(0x9fc4ff, 0.28 * LUX);
+  rimLight.position.set(220, 140, 260);
+  scene.add(rimLight);
+}
+
+/* The moon: a pale disc with a soft halo, drawn just inside the sky dome and
+   carried with the camera like the sky, so it sits at a fixed bearing however
+   far you drive. Shown at night only. */
+function buildMoon() {
+  const c = cnv(128, 128), x = c.getContext('2d');
+  const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.16, 'rgba(240,244,255,1)');
+  g.addColorStop(0.2, 'rgba(200,215,255,0.35)'); g.addColorStop(0.5, 'rgba(170,190,255,0.08)');
+  g.addColorStop(1, 'rgba(170,190,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  // faint maria so it reads as a moon and not a lamp
+  x.fillStyle = 'rgba(150,160,185,0.35)';
+  [[58, 56, 5], [70, 62, 4], [62, 70, 3]].forEach(([mx, my, r]) => { x.beginPath(); x.arc(mx, my, r, 0, TAU); x.fill(); });
+  const tex = new THREE.CanvasTexture(c);
+  moonDisc = new THREE.Mesh(new THREE.PlaneGeometry(260, 260),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, opacity: 0 }));
+  moonDisc.renderOrder = -0.5;
+  moonDisc.frustumCulled = false;
+  scene.add(moonDisc);
+}
+
+/* Post-processing: the scene is drawn to a high-range buffer, the parts
+   brighter than a threshold bloom (neon, lit windows, lamps, headlights, the
+   moon), and a final pass applies tone mapping, exposure and sRGB exactly as
+   the plain renderer does. Bloom works at half resolution to stay cheap. The
+   threshold follows the light: high by day so sunlit concrete never glows,
+   low at night (updateTimeOfDay sets it). */
+function initPost() {
+  if (typeof THREE.EffectComposer !== 'function') return;     // headless tests
+  composer = new THREE.EffectComposer(renderer);
+  composer.addPass(new THREE.RenderPass(scene, camera));
+  bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2),
+    TUNE.look.bloom, TUNE.look.bloomRadius, TUNE.look.bloomCut);
+  composer.addPass(bloomPass);
+  composer.addPass(new THREE.OutputPass());
+  composer.setPixelRatio(QUALITY.ratio);
+  composer.setSize(innerWidth, innerHeight);
+}
+function resizePost() {
+  if (!composer) return;
+  composer.setPixelRatio(QUALITY.ratio);
+  composer.setSize(innerWidth, innerHeight);
+  bloomPass.resolution.set(innerWidth / 2, innerHeight / 2);
+}
+function drawFrame() {
+  if (composer && S.bloom) composer.render();
+  else renderer.render(scene, camera);
 }
 
 function buildSky() {
   skyMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(2600, 32, 20),
+    // inside the camera's far plane (2200), and centred on the camera every
+    // frame: a sky fixed at the world origin was clipped to black wherever
+    // more than 2200 m of it lay ahead of you
+    new THREE.SphereGeometry(1900, 32, 20),
     new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
       uniforms: {
@@ -1118,16 +1487,24 @@ function buildSky() {
         '  c = mix(c, mid, smoothstep(0.05, 0.35, h));',
         '  c = mix(c, top, smoothstep(0.30, 0.85, h));',
         '  gl_FragColor = vec4(c, 1.0);',
+        '  #include <colorspace_fragment>',
         '}'
       ].join('\n')
     })
   );
   skyMesh.renderOrder = -1;
+  skyMesh.frustumCulled = false;
   scene.add(skyMesh);
 
   // cumulus: two instanced puff sets drifting as one sky
   const cloudMat = new THREE.MeshBasicMaterial({ color: 0xf4f1ea, transparent: true, opacity: 0.72, fog: false });
   const shadeMat = new THREE.MeshBasicMaterial({ color: 0xc4ccd8, transparent: true, opacity: 0.62, fog: false });
+  // unlit materials keep their colour whatever the hour: updateTimeOfDay
+  // tints them, warm at dusk and a dim moonlit grey at night
+  MATS.clouds = [
+    { m: cloudMat, day: new THREE.Color(0xf4f1ea), dusk: new THREE.Color(0xf2b48c), night: new THREE.Color(0x272c3c) },
+    { m: shadeMat, day: new THREE.Color(0xc4ccd8), dusk: new THREE.Color(0xb07c76), night: new THREE.Color(0x161a26) }
+  ];
   const puffGeo = new THREE.SphereGeometry(1, 9, 7);
   const lit = [], shade = [];
   for (let i = 0; i < 16; i++) {
@@ -1210,6 +1587,7 @@ function ribbon(path, halfW, y, color, opts) {
     roughness: opts.rough === undefined ? 0.92 : opts.rough,
     metalness: 0, polygonOffset: true, polygonOffsetFactor: opts.po || -1, polygonOffsetUnits: -1
   });
+  if (opts.map && opts.map === TEX.asphalt) wetRoad(mat);
   const mesh = new THREE.Mesh(g, mat);
   mesh.receiveShadow = true;
   return mesh;
@@ -1536,7 +1914,7 @@ function raceMaterials() {
   const asphalt = TEX.asphalt ? TEX.asphalt.clone() : null;
   if (asphalt) { asphalt.needsUpdate = true; asphalt.repeat.set(1, 1); }
   return {
-    asphalt: off(new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphalt, roughness: 0.9 }), -3),
+    asphalt: wetRoad(off(new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphalt, roughness: 0.9 }), -3)),
     line: off(new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.6 }), -4),
     kerb: off(new THREE.MeshStandardMaterial({ color: 0xffffff, map: TEX.kerbStripe || null, roughness: 0.55 }), -5),
     verge: off(new THREE.MeshStandardMaterial({ color: 0x3f6b33, roughness: 0.95 }), -2)
@@ -2203,7 +2581,7 @@ function buildViewpoint() {
   g.add(vend);
   colliders.push({ x: vx, z: vz, hw: 1, hd: 1, h: PLAZA.h + 3.2, y0: PLAZA.h });
 
-  const glow = new THREE.PointLight(0xffb066, 1.2, 70, 2);
+  const glow = new THREE.PointLight(0xffb066, 1.2 * LUX, 70, 2);
   glow.position.set(PLAZA.x, PLAZA.h + 6, PLAZA.z);
   g.add(glow);
   return g;

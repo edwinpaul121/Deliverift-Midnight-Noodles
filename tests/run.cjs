@@ -241,5 +241,7 @@ const src = fs.readdirSync(srcDir).filter(f => /^\d\d-.*\.js$/.test(f)).sort()
 // strip 'use strict' so we can eval into this scope with vars visible
 global.world = new Obj();
 global.onImpact = () => { };
-const body = fs.readFileSync(path.join(__dirname, 'suite.js'), 'utf8');
+// SUITE=physics-suite.js (comma list, or absolute paths) runs only those files
+const suites = (process.env.SUITE || 'suite.js,physics-suite.js').split(',');
+const body = suites.map(f => fs.readFileSync(path.isAbsolute(f) ? f : path.join(__dirname, f), 'utf8')).join('\n');
 eval(src.replace("'use strict';", '') + '\n' + body);

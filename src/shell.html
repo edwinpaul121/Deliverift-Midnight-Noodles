@@ -55,13 +55,15 @@
 
   <div id="dash">
     <div id="gearbox"><div id="gear">N</div><div id="speed">0<span>km/h</span></div></div>
-    <svg id="tach" viewBox="0 0 120 120">
-      <circle cx="60" cy="60" r="52" fill="rgba(20,29,48,.72)" stroke="rgba(247,236,214,.18)" stroke-width="1.5"/>
-      <path id="tachTrack" fill="none" stroke="rgba(247,236,214,.16)" stroke-width="7" stroke-linecap="round"/>
-      <path id="tachRed" fill="none" stroke="rgba(200,69,60,.55)" stroke-width="7" stroke-linecap="round"/>
-      <path id="tachFill" fill="none" stroke="#f3b545" stroke-width="7" stroke-linecap="round"/>
-      <text id="tachTxt" x="60" y="88" text-anchor="middle" fill="rgba(247,236,214,.6)" font-size="11"
-        font-family="Avenir Next, Segoe UI, sans-serif">0 rpm</text>
+    <svg id="tach" viewBox="0 0 120 120" role="img" aria-label="Rev counter">
+      <circle class="tach-face" cx="60" cy="60" r="56"/>
+      <path id="tachTrack" fill="none" stroke-width="1.6"/>
+      <path id="tachRed" fill="none" stroke-width="5"/>
+      <g id="tachTicks"></g>
+      <text class="tach-unit" x="60" y="80" text-anchor="middle">×1000 rpm</text>
+      <text id="tachTxt" x="60" y="92" text-anchor="middle">0</text>
+      <g id="tachNeedle"><polygon points="-9,-2.2 47,-0.7 49,0 47,0.7 -9,2.2"/></g>
+      <circle class="tach-hub" cx="60" cy="60" r="5"/>
     </svg>
   </div>
 </div>
@@ -77,7 +79,8 @@
       <div><span>Throttle · brake</span><b>W / S</b></div>
       <div><span>Handbrake</span><b>Space</b></div>
       <div><span>Shift up · down</span><b>E / Q</b></div>
-      <div><span>Pick up a tray</span><b>F</b></div>
+      <div><span>Get out · get in</span><b>F</b></div>
+      <div><span>Pick up · load · hand over</span><b>E</b></div>
       <div><span>Clutch kick</span><b>Shift</b></div>
       <div><span>Camera</span><b>C</b></div>
       <div><span>Recover car</span><b>R</b></div>
@@ -116,6 +119,8 @@
     <h2>Garage</h2>
     <div class="sub" id="garageSub">The Copper Kettle keeps a lock-up behind the shop.</div>
     <div class="cars" id="carList"></div>
+    <div class="field" style="margin:18px 0 0"><label>Handling</label><div class="chips" id="handlingChips"></div>
+      <div class="sub" id="handlingNote" style="margin:6px 0 0"></div></div>
     <div class="tabs">
       <button class="tab on" data-tab="paint">Paint</button>
       <button class="tab" data-tab="wheels">Wheels</button>
@@ -222,6 +227,7 @@
     <div id="setBody"></div>
     <div class="field"><label>Gearbox</label><div class="chips" id="setGear"></div></div>
     <div class="field"><label>Shadows</label><div class="chips" id="setShadow"></div></div>
+    <div class="field"><label>Glow (bloom)</label><div class="chips" id="setBloom"></div></div>
     <div class="field"><label for="devCode">Developer code</label>
       <div class="row"><input class="plate" id="devCode" style="width:180px;letter-spacing:.04em" placeholder="code">
       <button class="btn" id="devGo">Unlock</button><span class="sub" id="devMsg" style="margin:0"></span></div>
@@ -261,12 +267,8 @@
 
 <div id="loader"><div class="tag sign">STEAM</div><div id="steam"><i></i></div><div class="st" id="loadStat">Waking the city…</div></div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<!-- Optional: only needed if you point CAR_MODELS at a .glb / .gltf file.
-     Safe to delete along with the CAR_MODELS entries if you stay procedural. -->
-<script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/loaders/GLTFLoader.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128/examples/js/loaders/DRACOLoader.js"></script>
-<script>
-</script>
+<!-- three.js r160, its glTF loaders and Rapier are ES modules. boot.mjs loads
+     them, exposes THREE and RAPIER, then appends game.js. -->
+<script type="module" src="boot.mjs"></script>
 </body>
 </html>

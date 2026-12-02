@@ -10,8 +10,9 @@ const RANKS = ['Runner', 'Runner', 'Regular', 'Night shift', 'Night shift', 'Tru
 const S = {
   cash: 0, xp: 0, level: 1, carId: STARTER, unlocked: [STARTER],
   running: false, paused: false, job: null, dev: false, summitReady: false, summitDone: false,
+  handling: 'grip',
   driftPts: 0, driftChain: 0, driftMult: 1, driftBank: 0, lastDrift: 0,
-  deliveries: 0, best: 0, shadows: true
+  deliveries: 0, best: 0, shadows: true, bloom: true
 };
 const CUSTOM = {};   // per car id
 function customFor(id) {
@@ -87,8 +88,9 @@ function makeJob() {
   const fare = Math.round((260 + total * 2.4 + picked.length * 180) * (1 + S.level * 0.07) * TUNE.game.fare / 10) * 10;
   return {
     stops: picked, idx: 0, total,
-    limit: (total / 17 + 22 + picked.length * 12) * TUNE.game.timeAllowance,
-    time: (total / 17 + 22 + picked.length * 12) * TUNE.game.timeAllowance,
+    // each stop also allows for parking and carrying it to the door
+    limit: (total / 17 + 22 + picked.length * 32) * TUNE.game.timeAllowance,
+    time: (total / 17 + 22 + picked.length * 32) * TUNE.game.timeAllowance,
     fare, fresh: 1, intact: 1, driftAtStart: S.driftPts, hold: 0
   };
 }
@@ -103,9 +105,11 @@ function startJob() {
 }
 
 function updateMarker() {
-  if (!S.job || S.job.idx >= S.job.stops.length) { marker.visible = false; return; }
-  const d = S.job.stops[S.job.idx];
-  marker.position.set(d.x, terrainH(d.x, d.z), d.z);
+  if (!marker) return;
+  if (S.job && S.job.idx >= S.job.stops.length) { marker.visible = false; return; }
+  if (!S.job && PED.carrying) { marker.visible = false; return; }     // the car is the goal
+  const g = currentGoal();
+  marker.position.set(g.x, terrainH(g.x, g.z), g.z);
   marker.visible = true;
 }
 
@@ -129,40 +133,86 @@ function bankChain() {
 }
 
 function updateJob(dt) {
+  updateInteract();
   const job = S.job;
-  if (!job) {
-    // near HQ? offer a pickup
-    const d = Math.hypot(V.x - HQ.x, V.z - (HQ.z - 13));
-    const sp = Math.hypot(V.vx, V.vz);
-    if (d < 22 && sp < 7) {
-      showPrompt('<kbd>F</kbd> pick up a tray &nbsp;·&nbsp; <kbd>G</kbd> garage');
-      if (keyPressed('KeyF')) startJob();
-    } else hidePrompt();
-    return;
-  }
-
+  if (!job) return;
   job.time -= dt;
   job.fresh = clamp(job.time / job.limit, 0, 1);
   // sloshing: hard cornering cools nothing but shakes the tray
-  if (V.slip > 0.5 && Math.hypot(V.vx, V.vz) > 16) job.intact = clamp(job.intact - dt * 0.012, 0, 1);
-
-  const dest = job.stops[job.idx];
-  const d = Math.hypot(V.x - dest.x, V.z - dest.z);
-  const sp = Math.hypot(V.vx, V.vz);
-  if (d < 9) {
-    if (sp < 4.5) {
-      job.hold += dt;
-      showPrompt('Handing it over… ' + Math.max(0, (0.8 - job.hold)).toFixed(1) + 's');
-      if (job.hold > 0.8) deliverStop();
-    } else {
-      job.hold = 0;
-      showPrompt('Slow down at <b>' + dest.name + '</b>');
-    }
-  } else { job.hold = 0; hidePrompt(); }
-
+  if (!PED.active && V.slip > 0.5 && Math.hypot(V.vx, V.vz) > 16) job.intact = clamp(job.intact - dt * 0.012, 0, 1);
   if (job.time < -25) failJob();
   cardTick += dt;
   if (cardTick > 0.1) { cardTick = 0; refreshJobCard(); }
+}
+
+/* ---------- on foot: the counter, the boot and the door ----------
+   F gets you out of the car (at a crawl) and back in. On foot, E picks the
+   order up at the shop counter, loads it into the boot (which starts the
+   run), takes it out again at the drop, and hands it over at the door. */
+function shopCounter() { return { x: HQ.x, z: HQ.z - 11 }; }
+/* The door of a drop: the point on the building's footprint nearest the
+   kerb where you park, stepped 2.2 m out onto the pavement. */
+function doorOf(d) {
+  if (d.door) return d.door;
+  const b = d.b;
+  if (!b || !b.w) { d.door = { x: d.x, z: d.z }; return d.door; }
+  const c = Math.cos(b.rot), s = Math.sin(b.rot);
+  const dx = d.x - b.x, dz = d.z - b.z;
+  const lx = clamp(dx * c - dz * s, -b.w / 2, b.w / 2), lz = clamp(dx * s + dz * c, -b.d / 2, b.d / 2);
+  const ex = b.x + lx * c + lz * s, ez = b.z - lx * s + lz * c;
+  const ox = d.x - ex, oz = d.z - ez, L = Math.hypot(ox, oz) || 1;
+  // a building set far back from the road gets its front gate instead, a
+  // short walk from the kerb rather than a hike across the yard
+  d.door = L > 30 ? { x: d.x - ox / L * 6, z: d.z - oz / L * 6 }
+    : { x: ex + ox / L * 2.2, z: ez + oz / L * 2.2 };
+  return d.door;
+}
+/* Where the guide arrow and marker point: the counter, the car (while
+   carrying a fresh order), or the current drop's door. */
+function currentGoal() {
+  if (!S.job) return PED.carrying ? { x: V.x, z: V.z } : shopCounter();
+  return doorOf(S.job.stops[S.job.idx]);
+}
+const near = (a, b, r) => Math.hypot(a.x - b.x, a.z - b.z) < r;
+function updateInteract() {
+  const job = S.job, tips = [];
+  const F = keyPressed('KeyF'), E = PED.active && keyPressed('KeyE');
+  if (!PED.active) {
+    const slow = Math.hypot(V.vx, V.vz) < CAR_EXIT_SPEED;
+    const atShop = !job && near(V, shopCounter(), 30);
+    const atDrop = job && near(V, doorOf(job.stops[job.idx]), 45);
+    if (atShop || atDrop) tips.push(slow ? '<kbd>F</kbd> get out' : 'Stop to get out');
+    if (atShop) tips.push('<kbd>G</kbd> garage');
+    if (F && slow) exitCar();
+  } else {
+    if (!job && !PED.carrying && near(PED, shopCounter(), 4.5)) {
+      tips.push('<kbd>E</kbd> pick up the order');
+      if (E) { PED.carrying = true; sfx.chime(); toast('Order up. Load it into the car', 'good'); }
+    } else if (!job && PED.carrying && nearBoot()) {
+      tips.push('<kbd>E</kbd> load it into the car');
+      if (E) { PED.carrying = false; startJob(); }
+    } else if (job && PED.carrying && near(PED, doorOf(job.stops[job.idx]), 4.5)) {
+      tips.push('<kbd>E</kbd> hand it over');
+      if (E) { PED.carrying = false; deliverStop(); }
+    } else if (job && !PED.carrying && nearBoot()) {
+      tips.push('<kbd>E</kbd> take the order out');
+      if (E) PED.carrying = true;
+    } else if (job && PED.carrying && nearBoot()) {
+      tips.push('<kbd>E</kbd> put it back');
+      if (E) PED.carrying = false;
+    }
+    if (nearCar()) {
+      tips.push('<kbd>F</kbd> get in');
+      if (F) {
+        // climbing in with the order in your hands puts it on the seat
+        if (PED.carrying && !job) startJob();
+        PED.carrying = false;
+        enterCar();
+      }
+    }
+  }
+  if (tips.length) showPrompt(tips.join(' &nbsp;·&nbsp; ')); else hidePrompt();
+  updateMarker();
 }
 
 function deliverStop() {
@@ -315,20 +365,58 @@ function refreshNitro() {
   $('nitroFill').style.width = (V.nitro * 100).toFixed(0) + '%';
   el.classList.toggle('empty', V.nitro < 0.05);
 }
+/* The rev counter is a dial: a tick every 500 rpm, a number every 1000, the
+   red band from this car's redline, and a needle. The face is redrawn for
+   each car, since redlines differ (a rotary revs far higher than a V6). */
+const TACH = { max: 8000, shown: 0, car: null };
+function svgEl(tag, attrs) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+function buildTachFace() {
+  if (TACH.car === spec.id) return;
+  TACH.car = spec.id;
+  TACH.max = Math.ceil(spec.redline * 1.08 / 1000) * 1000;
+  const g = $('tachTicks');
+  if (!g || !g.appendChild || typeof document.createElementNS !== 'function') return;
+  g.innerHTML = '';
+  for (let r = 0; r <= TACH.max; r += 500) {
+    const a = lerp(A0, A1, r / TACH.max), c = Math.cos(a), sn = Math.sin(a);
+    const major = r % 1000 === 0, hot = r >= spec.redline;
+    const r0 = 50, r1 = major ? 42 : 46;
+    g.appendChild(svgEl('line', {
+      x1: (CX + c * r0).toFixed(2), y1: (CY + sn * r0).toFixed(2),
+      x2: (CX + c * r1).toFixed(2), y2: (CY + sn * r1).toFixed(2),
+      class: 'tach-tick' + (major ? ' major' : '') + (hot ? ' hot' : '')
+    }));
+    if (major) {
+      const n = svgEl('text', { x: (CX + c * 34).toFixed(2), y: (CY + sn * 34 + 3.2).toFixed(2),
+        'text-anchor': 'middle', class: 'tach-num' + (hot ? ' hot' : '') });
+      n.textContent = r / 1000;
+      g.appendChild(n);
+    }
+  }
+  $('tachTrack').setAttribute('d', arcPath(0, 1));
+  $('tachRed').setAttribute('d', arcPath(clamp(spec.redline / TACH.max, 0, 1), 1));
+}
 function refreshDash() {
   const kmh = Math.abs(V.vLong) * 3.6;
   $('speed').innerHTML = Math.round(kmh) + '<span>km/h</span>';
   const g = $('gear');
   g.textContent = V.gear === 0 ? 'N' : (V.gear < 0 ? 'R' : V.gear);
   g.className = V.rpm > spec.redline * 0.94 ? 'warn' : '';
-  const t = clamp(V.rpm / (spec.redline * 1.08), 0, 1);
-  $('tachFill').setAttribute('d', arcPath(0, Math.max(0.002, t)));
-  $('tachTxt').textContent = Math.round(V.rpm) + ' rpm';
+  buildTachFace();
+  // a needle has mass: it chases the revs rather than teleporting
+  TACH.shown += (V.rpm - TACH.shown) * 0.35;
+  const deg = lerp(A0, A1, clamp(TACH.shown / TACH.max, 0, 1.02)) * 180 / Math.PI;
+  $('tachNeedle').setAttribute('transform', 'translate(' + CX + ' ' + CY + ') rotate(' + deg.toFixed(1) + ')');
+  $('tachNeedle').setAttribute('class', V.rpm > spec.redline * 0.94 ? 'warn' : '');
+  $('tachTxt').textContent = Math.round(V.rpm);
 }
 
 /* drift readout */
 function updateDrift(dt) {
-  const DRIFT_CHAIN_WINDOW = 7;
   const sp = Math.hypot(V.vx, V.vz);
   const drifting = V.slip > 0.19 && sp > 7.5 && !V.airborne;
   if (drifting) {
@@ -341,7 +429,7 @@ function updateDrift(dt) {
     S.lastDrift = 0;
   } else {
     S.lastDrift += dt;
-    if (S.lastDrift > DRIFT_CHAIN_WINDOW && S.driftBank > 0) bankChain();
+    if (S.lastDrift > 0.85 && S.driftBank > 0) bankChain();
   }
   const el = $('drift');
   const show = drifting || S.driftBank > 0;
@@ -545,8 +633,10 @@ const CAR_MODEL_PRESENT = {};
 
 /* ---------- day and night ---------- */
 const SKY_DAY = { top: 0x2f5f9e, mid: 0x9fc6e4, low: 0xf6d5a8, horizon: 0xf8ead0, fog: 0xb9c8d6 };
-const SKY_DUSK = { top: 0x243a63, mid: 0x6d7fa8, low: 0xe0915c, horizon: 0xf0b784, fog: 0xa0966f };
-const SKY_NIGHT = { top: 0x070c19, mid: 0x101b33, low: 0x1d2a45, horizon: 0x2b3550, fog: 0x141c2e };
+const SKY_DUSK = { top: 0x1f2f55, mid: 0x5b6a8c, low: 0xd88a5a, horizon: 0xf0a56c, fog: 0x7d7468 };
+// night over a real city: near-black blue overhead, and the low orange-grey
+// haze that sodium street lighting throws up into the air
+const SKY_NIGHT = { top: 0x04060c, mid: 0x0b111d, low: 0x1f2128, horizon: 0x3d3329, fog: 0x17181c };
 const _c1 = new THREE.Color(), _c2 = new THREE.Color();
 function mixSky(a, b, t, key) {
   _c1.setHex(a[key]); _c2.setHex(b[key]);
@@ -573,21 +663,68 @@ function updateTimeOfDay(dt, active) {
   }
   if (scene && scene.fog) scene.fog.color.copy(mixSky(from, to, mixT, 'fog'));
 
+  /* One sky light: the sun by day, the moon by night. The sun rises in the
+     east, crosses high to the south and sets in the west, and is gone below
+     the horizon; the moon rides opposite it, high, pale and dim. The two meet
+     at twilight with both near zero, so the hand-over cannot be seen. The
+     light keeps casting the shadows either way (moon shadows are faint). */
   if (sunLight) {
-    const az = (t / 24) * TAU;
-    const r = 320;
-    sunLight.color.setHex(dusk > 0.35 ? 0xffb066 : 0xffd2a0);
-    sunLight.intensity = TUNE.look.sun * clamp(elev * 1.35, 0.02, 1);
-    sunLight.position.set(V.x + Math.cos(az) * r, 90 + Math.max(0, elev) * 280, V.z + Math.sin(az) * r * 0.6);
+    const me = typeof playerPos === 'function' ? playerPos() : V;
+    const sunUp = elev > -0.02;
+    // the sun's bearing turns with the hour; the moon sits opposite it
+    const az = (t - 6) / 12 * Math.PI + (sunUp ? 0 : Math.PI);
+    const alt = sunUp ? Math.asin(clamp(elev, 0.02, 1)) * 0.9 : lerp(0.5, 1.05, clamp(-elev, 0, 1));
+    const r = 420;
+    const dx = Math.cos(az) * Math.cos(alt), dy = Math.sin(alt), dz = -Math.sin(az) * Math.cos(alt) * 0.6;
+    sunLight.position.set(me.x + dx * r, dy * r + 30, me.z + dz * r);
+    if (sunUp) {
+      sunLight.color.setHex(dusk > 0.35 ? 0xffb066 : 0xffd2a0);
+      sunLight.intensity = TUNE.look.sun * LUX * smooth(clamp(elev * 4, 0, 1));
+    } else {
+      sunLight.color.setHex(0x9db4e0);
+      sunLight.intensity = TUNE.look.moon * LUX * smooth(clamp(-elev * 3, 0, 1));
+    }
+    if (moonDisc) {
+      const cp = camera.position, L = Math.hypot(dx, dy, dz) || 1, D = 1700;
+      // the moon's own path: opposite the sun, whether or not it is lighting the scene
+      const maz = (t - 6) / 12 * Math.PI + Math.PI, malt = lerp(0.5, 1.05, clamp(-elev, 0, 1));
+      const mx = Math.cos(maz) * Math.cos(malt), my = Math.sin(malt), mz = -Math.sin(maz) * Math.cos(malt) * 0.6, ML = Math.hypot(mx, my, mz);
+      moonDisc.position.set(cp.x + mx / ML * D, cp.y + my / ML * D, cp.z + mz / ML * D);
+      moonDisc.lookAt(cp);
+      moonDisc.material.opacity = smooth(clamp(-elev * 4 + 0.2, 0, 1));
+      moonDisc.visible = moonDisc.material.opacity > 0.01;
+    }
   }
-  if (hemiLight) hemiLight.intensity = TUNE.look.ambient * (0.18 + 0.82 * clamp(elev * 1.6, 0, 1));
-  if (renderer) renderer.toneMappingExposure = TUNE.look.exposure * (1 + night * 0.28);
+  if (hemiLight) hemiLight.intensity = TUNE.look.ambient * LUX * (0.18 + 0.82 * clamp(elev * 1.6, 0, 1));
+  if (rimLight) rimLight.intensity = 0.28 * LUX * (0.15 + 0.85 * clamp(elev * 2, 0, 1));
+  if (renderer) renderer.toneMappingExposure = TUNE.look.exposure * lerp(TUNE.look.dayExposure, 1, clamp(night + dusk * 0.5, 0, 1));
+  if (bloomPass) {
+    bloomPass.strength = TUNE.look.bloom;
+    bloomPass.radius = TUNE.look.bloomRadius;
+    // by day only real highlights bloom; at night the city lights do
+    bloomPass.threshold = TUNE.look.bloomCut * lerp(4, 1, clamp(night + dusk * 0.7, 0, 1));
+  }
 
   // street lighting and shopfronts come up as the light goes
   const lit = clamp(night + dusk * 0.6, 0, 1);
   MATS.windows.forEach(m => { m.emissiveIntensity = TUNE.look.windows * (0.22 + 1.25 * lit); });
   MATS.neon.forEach(m => { m.emissiveIntensity = TUNE.look.neon * (0.3 + 1.1 * lit); });
-  if (carObj && carObj.userData.head) carObj.userData.head.intensity = lit > 0.25 ? 2.4 : 0;
+  if (MATS.clouds) MATS.clouds.forEach(c => {
+    c.m.color.copy(c.day).lerp(c.dusk, clamp(dusk * 1.4, 0, 1)).lerp(c.night, night);
+  });
+  // street bulbs: barely on by day, bright enough to bloom at night
+  MATS.bulbs.forEach(m => { m.emissiveIntensity = 0.25 + 4.2 * lit; });
+  const wet = clamp(lit * (TUNE.look.wet === undefined ? 0.75 : TUNE.look.wet), 0, 1);
+  MATS.roads.forEach(m => {
+    if (!m.envMap && ENV) { m.envMap = ENV; m.needsUpdate = true; }
+    m.roughness = lerp(m.userData.dryRough === undefined ? 0.9 : m.userData.dryRough, 0.32, wet);
+    // the reflection map is a daytime sky, so at night keep its share small;
+    // wet asphalt also soaks darker, which is most of what reads as "wet"
+    m.envMapIntensity = 0.28 + wet * 0.22;
+    if (m.color) { if (!m.userData.dryCol) m.userData.dryCol = m.color.clone(); m.color.copy(m.userData.dryCol).multiplyScalar(1 - wet * 0.45); }
+  });
+  if (carObj && carObj.userData.head) carObj.userData.head.intensity = lit > 0.25 ? 3.2 * LUX : 0;
+  if (carObj && carObj.userData.glowPool) carObj.userData.glowPool.material.opacity = 0.3 + 0.65 * lit;
   S.night = lit;
 }
 
@@ -954,6 +1091,8 @@ function rebuildMountain() {
       mtnArt.push(el, cl); world.add(el); world.add(cl);
     }
   });
+  // the ground and rails moved: rebuild their colliders to match
+  if (typeof physRebuildWorld === 'function') physRebuildWorld();
 }
 
 /* ---------- map drawing ---------- */
@@ -1109,7 +1248,7 @@ function initSmoke() {
       ' void main(){ vA = clamp(psize/9.0,0.0,1.0); vC = pcol;' +
       ' vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = psize * (300.0 / -mv.z); gl_Position = projectionMatrix * mv; }',
     fragmentShader: 'uniform sampler2D map; varying float vA; varying vec3 vC;' +
-      ' void main(){ vec4 t = texture2D(map, gl_PointCoord); gl_FragColor = vec4(vC, t.a * vA * 0.5); }'
+      ' void main(){ vec4 t = texture2D(map, gl_PointCoord); gl_FragColor = vec4(vC, t.a * vA * 0.5);\n#include <colorspace_fragment>\n}'
   });
   smoke = new THREE.Points(g, mat);
   smoke.frustumCulled = false;
@@ -1117,6 +1256,7 @@ function initSmoke() {
 }
 const _puffC = new THREE.Color();
 function puff(x, y, z, tint) {
+  if (!smoke) return;                     // dust is cosmetic: never let it stop a rail breaking
   const i = smokeIdx = (smokeIdx + 1) % SMOKE_N;
   const p = smoke.geometry.attributes.position, sz = smoke.geometry.attributes.psize;
   const pc = smoke.geometry.attributes.pcol;
@@ -1157,7 +1297,7 @@ function initMarks() {
     transparent: true, depthWrite: false,
     uniforms: { c: { value: new THREE.Color(0x14161a) } },
     vertexShader: 'attribute float alpha; varying float vA; void main(){ vA = alpha; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: 'uniform vec3 c; varying float vA; void main(){ if(vA<=0.001) discard; gl_FragColor = vec4(c, vA*0.5); }'
+    fragmentShader: 'uniform vec3 c; varying float vA; void main(){ if(vA<=0.001) discard; gl_FragColor = vec4(c, vA*0.5);\n#include <colorspace_fragment>\n}'
   });
   marks = new THREE.Mesh(g, mat);
   marks.frustumCulled = false;
@@ -1246,7 +1386,6 @@ const SETTINGS_ROWS = [
   ['camera', 'fpHeight', 0, 1.4, 0.02, 'Bonnet view height'],
   ['camera', 'fpFovGain', 0, 12, 0.5, 'Bonnet view widening with speed'],
   ['camera', 'driftLean', 0, 1, 0.02, 'Camera swing toward the car\'s side in a slide'],
-  ['camera', 'bodyRoll', 0, 2, 0.05, 'Body lean and pitch under load'],
   ['camera', 'shake', 0, 3, 0.05, 'Impact shake'],
   ['world', 'carScale', 0.6, 3.5, 0.05, 'Car size against the road'],
   ['world', 'minimapSpan', 200, 1600, 20, 'Minimap zoom — lower shows less ground'],
@@ -1259,8 +1398,15 @@ let settingsBuilt = false;
 function buildSettings() {
   if (settingsBuilt) return;
   settingsBuilt = true;
+  // the developer code first: a bad slider row below must never cost it
+  $('devGo').onclick = tryDevCode;
+  $('devCode').onkeydown = e => { if (e.code === 'Enter') tryDevCode(); };
   const body = $('setBody');
   SETTINGS_ROWS.forEach(([grp, field, min, max, stepv, label]) => {
+    if (!TUNE[grp] || typeof TUNE[grp][field] !== 'number') {
+      console.warn('[noodles] settings slider for a missing setting: ' + grp + '.' + field);
+      return;
+    }
     const dec = stepv < 0.1 ? 2 : 1;
     const row = document.createElement('div');
     row.className = 'trow';
@@ -1280,18 +1426,19 @@ function buildSettings() {
     row.appendChild(lab); row.appendChild(inp);
     body.appendChild(row);
   });
-  $('devGo').onclick = tryDevCode;
-  $('devCode').onkeydown = e => { if (e.code === 'Enter') tryDevCode(); };
 }
 function syncSettingsChips() {
   fillChips('setGear', [['manual', 'Manual'], ['auto', 'Automatic']],
     autoBox ? 'auto' : 'manual', v => { autoBox = v === 'auto'; syncSettingsChips(); });
+  fillChips('setBloom', [['on', 'On'], ['off', 'Off']],
+    S.bloom ? 'on' : 'off', v => { S.bloom = v === 'on'; syncSettingsChips(); });
   fillChips('setShadow', [['on', 'On'], ['off', 'Off']],
     S.shadows ? 'on' : 'off', v => {
       if ((v === 'on') !== S.shadows) {
         S.shadows = v === 'on';
         renderer.shadowMap.enabled = S.shadows;
         sunLight.castShadow = S.shadows;
+        syncBlobShadow();
         scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
       }
       syncSettingsChips();
@@ -1353,7 +1500,7 @@ function renderGarage() {
   const cz = customFor(S.carId);
   fillSwatches('bodySw', PAINTS, cz.body, v => { cz.body = v; selectCar(S.carId); renderGarage(); });
   fillSwatches('rimSw', RIMS, cz.rim, v => { cz.rim = v; selectCar(S.carId); renderGarage(); });
-  fillChips('finishChips', [['gloss', 'Gloss'], ['matte', 'Matte'], ['pearl', 'Pearl']], cz.finish, v => { cz.finish = v; selectCar(S.carId); renderGarage(); });
+  fillChips('finishChips', [['gloss', 'Gloss'], ['matte', 'Matte'], ['pearl', 'Pearl'], ['candy', 'Candy'], ['chrome', 'Chrome'], ['shift', 'Colour shift']], cz.finish, v => { cz.finish = v; selectCar(S.carId); renderGarage(); });
   fillChips('liveryChips', [['none', 'Plain'], ['stripe', 'Centre stripe'], ['twotone', 'Two-tone'], ['itasha', 'Shop decals']], cz.livery, v => { cz.livery = v; selectCar(S.carId); renderGarage(); });
   // Liveries are painted onto the workshop bodywork; a real car's bodywork has
   // its own texture mapping, so say so rather than appear to do nothing.
@@ -1364,7 +1511,15 @@ function renderGarage() {
   fillChips('rimChips', [['mesh', 'Mesh'], ['star', 'Six-spoke']], cz.rimStyle, v => { cz.rimStyle = v; selectCar(S.carId); renderGarage(); });
   fillChips('strChips', [['low', 'Slammed'], ['stock', 'Stock'], ['raised', 'Raised']], cz.stance, v => { cz.stance = v; selectCar(S.carId); renderGarage(); });
   fillChips('wingChips', [['none', 'None'], ['lip', 'Lip'], ['duck', 'Duckbill'], ['gt', 'GT wing'], ['auto', 'As delivered']], cz.wing, v => { cz.wing = v; selectCar(S.carId); renderGarage(); });
-  fillChips('glowChips', [['off', 'Off'], ['blue', 'Blue'], ['pink', 'Pink'], ['green', 'Green']], cz.glow, v => { cz.glow = v; selectCar(S.carId); renderGarage(); });
+  fillChips('handlingChips', [['grip', 'Realistic'], ['drift', 'Drift']], S.handling, v => {
+    applyHandling(v, true);
+    if (typeof syncTuner === 'function') syncTuner();
+    renderGarage();
+  });
+  $('handlingNote').textContent = S.handling === 'drift'
+    ? 'Lower rear grip and a drift controller: kick it out with the handbrake or a flick, hold the angle on the throttle, steer the slide. Applies to every car.'
+    : 'Real tyre grip, about 1 g. The car slides only when you push it past the limit or pull the handbrake. Applies to every car.';
+  fillChips('glowChips', [['off', 'Off'], ['blue', 'Blue'], ['pink', 'Pink'], ['green', 'Green'], ['purple', 'Purple'], ['orange', 'Orange'], ['white', 'Ice']], cz.glow, v => { cz.glow = v; selectCar(S.carId); renderGarage(); });
   $('plate').value = cz.plate;
   renderUpgrades();
   $('garageHint').textContent = S.level < 10 ?
@@ -1397,50 +1552,61 @@ let carGen = 0;
 function selectCar(id) {
   S.carId = id;
   spec = CARS[id];
-  const cz = customFor(id);
-  if (carObj) { world.remove(carObj); carObj.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-  // The built-in car goes in straight away so there's never an empty road; if a
-  // glTF model is configured for this car it replaces the body once loaded.
-  carObj = buildCarMesh(spec, cz);
-  world.add(carObj);
   V.gear = 1; V.rpm = spec.idle;
-  if (S.job && carObj.userData.tray) carObj.userData.tray.visible = true;
-
   const gen = ++carGen;
-  if (CAR_MODELS[id]) {
-    loadCarModel(id).then(src => {
-      if (!src || gen !== carGen) return;    // user switched cars while it loaded
-      let swapped;
-      try { swapped = adaptCarModel(src, CARS[id], customFor(id), CAR_MODELS[id]); }
-      catch (e) {
-        modelProblem('loaded but could not be adapted (' + e.message + ') — keeping the built-in car');
-        return;
-      }
+  // one body per car: the model if there is one, the built-in bodywork only
+  // when there isn't or it fails (no stand-in drawn while the model loads)
+  const show = obj => {
+    if (gen !== carGen) return;            // switched cars while it loaded
+    if (carObj) {
       world.remove(carObj);
-      carObj = swapped;
-      world.add(carObj);
-      if (S.job && carObj.userData.tray) carObj.userData.tray.visible = true;
+      // built-in bodies own their geometry; models share it with the cache
+      if (carObj.userData.builtIn) carObj.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    }
+    carObj = obj;
+    fixColorSpaces(carObj);
+    world.add(carObj);
+    syncBlobShadow();
+    if (S.job && carObj.userData.tray) carObj.userData.tray.visible = true;
+  };
+  const builtIn = () => {
+    const g = buildCarMesh(CARS[id], customFor(id));
+    g.userData.builtIn = true;
+    show(g);
+  };
+  if (!CAR_MODELS[id]) { builtIn(); return; }
+  const firstLoad = !CAR_MODEL_CACHE[id];
+  loadCarModel(id).then(src => {
+    if (gen !== carGen) return;
+    if (!src) { builtIn(); return; }
+    let swapped;
+    try { swapped = adaptCarModel(src, CARS[id], customFor(id), CAR_MODELS[id]); }
+    catch (e) {
+      modelProblem('loaded but could not be adapted (' + e.message + ') — using the built-in car');
+      builtIn();
+      return;
+    }
+    show(swapped);
+    if (firstLoad) {
       const inf = swapped.userData.modelInfo;
-      toast('Model loaded · ' + inf.meshes + ' meshes, ' + inf.wheels + ' wheels' +
-        (inf.notes.length ? ' · ' + inf.notes[0] : ''), inf.wheels === 4 ? 'good' : 'bad');
-    });
-  }
+      if (inf.wheels !== 4) toast('Model loaded with ' + inf.wheels + ' wheels found' +
+        (inf.notes.length ? ' · ' + inf.notes[0] : ''), 'bad');
+    }
+  });
+}
+
+/* The soft shadow quad under the car stands in for real shadows; with the
+   shadow map on it would be a second, blurrier shadow, so it only shows
+   when shadows are switched off. */
+function syncBlobShadow() {
+  if (!carObj) return;
+  carObj.traverse(o => { if (o.userData.blob) o.visible = !S.shadows; });
 }
 
 /* ============================================================
    Tuning panel: live sliders bound straight to TUNE.
    ============================================================ */
 const TUNE_SCHEMA = [
-  ['Grip', 'grip', [
-    ['base', 0.6, 3.2, 0.01, 'Overall tyre friction. Raise for more bite everywhere.'],
-    ['front', 0.3, 0.9, 0.005, 'Front axle share. Below rear = understeer, above = the nose bites and the tail follows.'],
-    ['rear', 0.3, 0.9, 0.005, 'Rear axle share. Drop it for a looser car.'],
-    ['stiffFront', 15, 120, 1, 'How quickly the front makes force. Low feels floaty and vague.'],
-    ['stiffRear', 15, 120, 1, 'Same for the rear.'],
-    ['falloffFront', 0, 0.8, 0.01, 'Grip lost past peak slip at the front.'],
-    ['falloffRear', 0, 0.8, 0.01, 'Rear falloff — this is what lets a drift hold instead of snapping straight.'],
-    ['downforce', 0, 1.5, 0.05, 'Aero load with speed. This is what lets the car turn above 120 km/h.']
-  ]],
   ['Steering', 'steer', [
     ['lockLow', 0.3, 1.2, 0.01, 'Max steering angle at low speed, radians. Bigger = tighter turning circle.'],
     ['lockHigh', 0.1, 0.7, 0.01, 'Steering angle once you are moving.'],
@@ -1449,36 +1615,14 @@ const TUNE_SCHEMA = [
     ['counterRate', 3, 30, 0.5, 'Faster rate when flicking the other way, for counter-steer.']
   ]],
   ['Drift', 'drift', [
-    ['redirect', 0, 8, 0.1, 'How hard sideways speed is rotated forward. Low = slides scrub and drag; high = drifts straighten themselves out.'],
-    ['recover', 0, 10, 0.1, 'How much of the sideways speed the tyres scrub gets fed back along the car.'],
-    ['slideGrip', 0.1, 1, 0.02, 'How much grip tarmac keeps once you are sideways. Low makes a road drift behave like loose ground and hold its angle.'],
     ['slideSlip', 0.05, 0.6, 0.01, 'Slip angle at which the road starts letting go. Normal cornering sits well below this.'],
-    ['ctrlEnter', 0.1, 0.8, 0.01, 'Drift cars: angle (rad) at which steering starts steering the drift rather than the wheels.'],
-    ['ctrlExit', 0.03, 0.5, 0.01, 'Angle below which the drift hands back to normal grip.'],
-    ['ctrlTurn', 0.2, 3, 0.05, 'How fast full lock turns the path mid-drift (rad/s at 72 km/h).'],
-    ['ctrlAngle', 0.15, 1.1, 0.01, 'Drift angle held on full throttle (rad). Lifting closes it a little.'],
-    ['ctrlHold', 0.5, 10, 0.1, 'How firmly that angle is held.'],
-    ['ctrlUnwind', 0, 4, 0.05, 'How decisively opposite lock straightens the car.'],
-    ['ctrlYawRate', 1, 20, 0.5, 'How quickly the body answers the wheel mid-drift.'],
-    ['ctrlBlend', 0.1, 1, 0.01, 'How strictly the car follows the line you steer. 1 = on rails, lower = more slide.'],
-    ['ctrlSettle', 0, 1, 0.01, 'Rotation kept as a drift ends. Low = the car catches cleanly, high = it can snap the other way.'],
     ['visCounter', 0, 3, 0.05, 'How far the front wheels sit on opposite lock in a slide.'],
-    ['visTurn', 0.2, 3, 0.05, 'Rotation speed at which the wheels come back to straight.'],
     ['visRate', 1, 25, 0.5, 'How quickly the wheels move to their visual angle.'],
-    ['scrub', 0, 0.5, 0.01, 'Extra drag from running sideways.'],
     ['recoverBand', 0.1, 1.5, 0.05, 'How gradually the drift momentum transfer fades in. Wider = smoother onset.'],
-    ['liftHold', 0, 2, 0.05, 'How long the rear stays loose after you lift. Higher = feather the throttle to hold an angle.'],
-    ['coastCarry', 0, 1, 0.01, 'Drift momentum kept with no throttle. 0 means a slide only carries speed while you are on the power.'],
-    ['coastDrag', 0, 1, 0.01, 'Extra speed bled off a slide while coasting.'],
-    ['autoSettle', 0, 8, 0.1, 'How hard the car straightens itself when you are NOT counter-steering. This is the anti-spin.'],
-    ['counterTrust', 0, 1, 0.01, 'How much of that settling is switched off while you hold opposite lock. Low = the drift is yours.'],
-    ['yawDamp', 0, 4, 0.05, 'General rotational damping. High feels numb.'],
     ['maxYawDiv', 2, 12, 0.1, 'Spin cap: speed divided by this is the fastest the car may rotate.'],
     ['maxYawFloor', 0.4, 3, 0.05, 'Floor on that cap. Too low and low-speed manoeuvring suffers.'],
     ['maxYawCeil', 1, 5, 0.05, 'Ceiling on the cap.'],
     ['catchAngle', 0.4, 1.6, 0.01, 'Slip angle where anti-spin kicks in. Higher = wilder angles allowed.'],
-    ['catchStrength', 0, 8, 0.1, 'How hard a big slide gets pulled back.'],
-    ['handbrakeRear', 0.05, 1, 0.01, 'Rear grip with the handbrake up. Lower = easier to kick out.']
   ]],
   ['Power', 'power', [
     ['torqueScale', 0.3, 2.5, 0.01, 'Engine output across every car.'],
@@ -1486,7 +1630,6 @@ const TUNE_SCHEMA = [
     ['dragCd', 0.15, 0.8, 0.005, 'Aero drag. Raise to lower top speeds.'],
     ['rollResist', 0, 4, 0.05, 'Rolling resistance.'],
     ['reverseMax', 3, 25, 0.5, 'Top speed in reverse, m/s. Reverse is geared short on a real car.'],
-    ['slopeGravity', 0.3, 2.5, 0.05, 'How hard hills pull at the car. 1 is real gravity.']
   ]],
   ['Surfaces', 'surface', [
     ['road', 0.4, 1.4, 0.01, 'Asphalt grip.'],
@@ -1506,7 +1649,6 @@ const TUNE_SCHEMA = [
     ['fpHeight', 0, 1.4, 0.02, 'Bonnet camera height.'],
     ['fpFovGain', 0, 12, 0.5, 'Bonnet camera widening with speed.'],
     ['driftLean', 0, 1, 0.02, 'How far the camera swings toward the car\'s flank in a slide. 0 keeps it dead behind.'],
-    ['bodyRoll', 0, 2, 0.05, 'How much the body leans and pitches under load.'],
     ['mouseSpeed', 0.1, 3, 0.05, 'Free-look drag sensitivity.'],
     ['recentre', 0.5, 10, 0.1, 'How fast the view springs back after a free look.'],
     ['shake', 0, 3, 0.05, 'Impact shake.']
@@ -1518,13 +1660,58 @@ const TUNE_SCHEMA = [
     ['fog', 0, 0.004, 0.00002, 'Aerial haze. Higher hides the map edge.'],
     ['windows', 0, 3, 0.05, 'Lit office windows at dusk.'],
     ['neon', 0, 4, 0.05, 'Shop neon brightness.'],
+    ['wet', 0, 1, 0.05, 'How wet the roads look after dark.'],
     ['timeOfDay', 0, 24, 0.1, 'Hour of the day right now.'],
-    ['dayLength', 0, 1800, 10, 'Seconds for a full day. 0 freezes the clock.']
+    ['dayLength', 0, 1800, 10, 'Seconds for a full day. 0 freezes the clock.'],
+    ['moon', 0, 1.5, 0.01, 'Moonlight strength at night.'],
+    ['dayExposure', 0.5, 3, 0.01, 'Extra exposure in daylight, on top of the base exposure.'],
+    ['street', 0, 3, 0.01, 'Streetlight brightness at night: the real lights, the pools and the cones.'],
+    ['bloom', 0, 2, 0.01, 'Glow strength around bright lights.'],
+    ['bloomRadius', 0, 1, 0.01, 'How far the glow spreads.'],
+    ['bloomCut', 0.2, 4, 0.01, 'Brightness that starts to glow at night (four times this by day).']
   ]],
   ['World', 'world', [
     ['carScale', 0.6, 3.5, 0.05, 'Car size against the road. The roads are wide, so the real-world-sized car looks small at 1.0.'],
     ['minimapSpan', 200, 1600, 20, 'How much of the world the corner map shows. Lower = more zoomed in.'],
     ['railBreak', 5, 60, 0.5, 'Impact speed (m/s) at which a guard rail gives way rather than holding the car.']
+  ]],
+  ['Car physics (Rapier)', 'car', [
+    ['gravity', 5, 40, 0.1, 'Gravity, m/s². Twice real by default because the cars are drawn at twice real size.'],
+    ['suspStiff', 10, 120, 1, 'Spring rate. Higher = stiffer, less body roll and squat.'],
+    ['suspComp', 0.5, 12, 0.1, 'Damping as the spring compresses.'],
+    ['suspRelax', 0.5, 12, 0.1, 'Damping as the spring extends. Low = bouncy.'],
+    ['suspRest', 0.1, 0.8, 0.01, 'Spring length at rest.'],
+    ['suspTravel', 0.05, 0.8, 0.01, 'How far the wheel can move up and down.'],
+    ['gripFront', 0.5, 6, 0.05, 'Front tyre grip.'],
+    ['gripRear', 0.5, 6, 0.05, 'Rear tyre grip. Below the front = the tail steps out easily.'],
+    ['sideStiff', 0.2, 2, 0.05, 'How hard tyres resist sliding sideways before they let go.'],
+    ['handGrip', 0.2, 4, 0.05, 'Rear grip with the handbrake up.'],
+    ['handSide', 0.05, 1, 0.01, 'Rear sideways stiffness with the handbrake up.'],
+    ['engineScale', 0.3, 3, 0.05, 'Engine force multiplier for the physics car.'],
+    ['brakeScale', 0.2, 3, 0.05, 'Brake strength multiplier.'],
+    ['downforce', 0, 4, 0.05, 'Extra grip that builds with speed.'],
+    ['comHeight', 0.2, 1.6, 0.05, 'Centre of mass height, in wheel radii. Lower = harder to roll over.'],
+    ['slideHold', 0.1, 1, 0.01, 'Rear sideways stiffness once sliding. Lower = drifts hold their angle.'],
+    ['slideCarry', 0, 6, 0.1, 'How much of a drift\'s sideways speed turns back into forward speed.'],
+    ['yawAssist', 0, 8, 0.1, 'Damps the spin when you counter-steer.'],
+    ['spinCatch', 0, 8, 0.1, 'How hard a slide past the catch angle is pulled back.'],
+    ['airDamp', 0, 3, 0.05, 'Steadies the car in the air so it lands on its wheels.'],
+    ['driftMomentum', 0, 1, 0.01, 'Share of the speed a powered slide scrubs off that is given back. 0 = pure physics (Realistic).'],
+    ['driftDrive', 0, 2, 0.01, 'How much spinning rears push the car forward in a slide. 0 = none (they only scrub).'],
+    ['spinRevs', 0, 2, 0.01, 'How far wheelspin lifts the revs above road speed. Higher = a powered drift sits on the limiter.'],
+    ['pedalRise', 0, 1, 0.01, 'Seconds for W to open the throttle fully. Lets a tap give part throttle.'],
+    ['pedalFall', 0, 1, 0.01, 'Seconds for the throttle to close when W is released.'],
+    ['counterLock', 0.3, 1.2, 0.01, 'Most opposite lock (rad) when steering into a slide. Speed cuts normal lock, never this.'],
+    ['slideGrip', 0.4, 1, 0.01, 'Rear grip once sliding, as a share of rolling grip. Lower = slides keep going, like a wet road.'],
+    ['spinLoss', 0, 1.2, 0.01, 'How much sideways grip a spinning rear tyre loses. High = traction control off.'],
+    ['yawCap', 0, 2, 0.05, 'Strength of the limit on how fast the car can rotate. 0 = no limit, lower = bigger swings allowed.'],
+    ['looseness', 0, 3, 0.05, 'How much the tail wanders under wheelspin, needing small corrections.'],
+    ['driftAssist', 0, 1, 0.05, 'Drift controller strength. 0 = pure tyre physics (Realistic), 1 = full assist (Drift).'],
+    ['driftKick', 0, 10, 0.1, 'How sharply the handbrake swings the tail out with the wheel turned. 0 = purely physical.'],
+    ['driftEnter', 0.1, 0.6, 0.01, 'Slip angle (rad) at which the drift controller takes over.'],
+    ['driftAngle', 0.2, 1.0, 0.01, 'Drift angle (rad) the controller holds at full throttle.'],
+    ['driftHold', 0.5, 8, 0.1, 'How firmly the drift angle is held.'],
+    ['driftTurn', 0.3, 2.5, 0.05, 'How hard steering into the slide tightens the line.']
   ]],
   ['Nitrous', 'nitro', [
     ['power', 1, 3, 0.05, 'Torque multiplier while the bottle is open.'],
@@ -1718,6 +1905,7 @@ function bindUI() {
     S.shadows = !S.shadows;
     renderer.shadowMap.enabled = S.shadows;
     sunLight.castShadow = S.shadows;
+    syncBlobShadow();
     scene.traverse(o => { if (o.isMesh || o.isInstancedMesh) o.material && (o.material.needsUpdate = true); });
     syncBtns();
   };
@@ -1790,6 +1978,7 @@ function bindUI() {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
+    resizePost();
   });
 }
 
@@ -1797,53 +1986,53 @@ function readInput() {
   const typing = document.activeElement &&
     (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
   const P = S.paused || !S.running || typing;
-  input.thr = (!P && (keys.KeyW || keys.ArrowUp)) ? 1 : 0;
-  input.brk = (!P && (keys.KeyS || keys.ArrowDown)) ? 1 : 0;
-  input.left = (!P && (keys.KeyA || keys.ArrowLeft)) ? 1 : 0;
-  input.right = (!P && (keys.KeyD || keys.ArrowRight)) ? 1 : 0;
+  const up = !P && !!(keys.KeyW || keys.ArrowUp), down = !P && !!(keys.KeyS || keys.ArrowDown);
+  const left = !P && !!(keys.KeyA || keys.ArrowLeft), right = !P && !!(keys.KeyD || keys.ArrowRight);
+  const shift = !P && (!!keys.ShiftLeft || !!keys.ShiftRight);
+  if (PED.active) {
+    // on foot: the keys walk the courier; the parked car sits on its handbrake
+    PED.input = { fwd: up, back: down, left, right, run: shift };
+    input.thr = input.brk = input.left = input.right = 0;
+    input.hand = true; input.clutch = false; input.boost = false;
+    CAM.lookBack = false;
+    return;
+  }
+  input.thr = up ? 1 : 0;
+  input.brk = down ? 1 : 0;
+  input.left = left ? 1 : 0;
+  input.right = right ? 1 : 0;
   input.hand = !P && !!keys.Space;
-  input.clutch = !P && (!!keys.ShiftLeft || !!keys.ShiftRight);
+  input.clutch = shift;
   input.boost = !P && !!keys.KeyN;
   CAM.lookBack = !P && !!keys.KeyB;
   if (!P) {
     if (keyPressed('KeyQ')) shiftDown();
-    // E shifts up while you're carrying a tray; with an empty boot it loads one at the shop
     if (keyPressed('KeyE')) shiftUp();
   }
 }
 
 /* ---------- car visual sync ---------- */
-const _up = new THREE.Vector3(0, 1, 0);
-const _slopeQ = new THREE.Quaternion(), _yawQ = new THREE.Quaternion();
-const _leanQ = new THREE.Quaternion(), _targetQ = new THREE.Quaternion();
-const _leanE = new THREE.Euler();
-let wheelRoll = 0, shownRoll = 0, shownPitch = 0;
+const _targetQ = new THREE.Quaternion();
+let wheelRoll = 0;
 function syncCar(dt) {
-  if (!carObj) return;
+  if (!carObj || !PHYS.body) return;
   carObj.position.set(VIEW.x, VIEW.y, VIEW.z);
-
-  // Lean is folded into the target orientation. Applying it after the slerp
-  // compounds frame over frame and rolls the car onto its roof.
-  const rollTarget = clamp(V.aLat * 0.0065, -0.055, 0.055) * TUNE.camera.bodyRoll;
-  const pitchTarget = clamp(-V.aLong * 0.0045, -0.04, 0.04) * TUNE.camera.bodyRoll;
-  shownRoll = lerp(shownRoll, rollTarget, clamp(dt * 7, 0, 1));
-  shownPitch = lerp(shownPitch, pitchTarget, clamp(dt * 6, 0, 1));
-
-  const n = terrainNormal(VIEW.x, VIEW.z);
-  _slopeQ.setFromUnitVectors(_up, n);
-  _yawQ.setFromAxisAngle(_up, VIEW.yaw);
-  _leanE.set(shownPitch, 0, shownRoll, 'ZXY');
-  _leanQ.setFromEuler(_leanE);
-  _targetQ.copy(_slopeQ).multiply(_yawQ).multiply(_leanQ);
-  carObj.quaternion.slerp(_targetQ, clamp(dt * 14, 0, 1));
-
-  wheelRoll += (V.vLong / spec.shape.wr) * dt;
-  const ws = carObj.userData.wheels;
-  for (const w of ws) {
+  // the body's own orientation (real pitch, roll and squat), interpolated
+  // between physics steps, and each wheel on its spring
+  const qa = PHYS.qPrev, qb = PHYS.qNow;
+  _targetQ.set(qb.x, qb.y, qb.z, qb.w);
+  carObj.quaternion.set(qa.x, qa.y, qa.z, qa.w).slerp(_targetQ, VIEW.alpha === undefined ? 1 : VIEW.alpha);
+  wheelRoll += (V.vLong / spec.shape.wr) * dt * (V.wheelSpin > 0.3 ? 1 + V.wheelSpin : 1);
+  for (const w of carObj.userData.wheels) {
     if (w.front) w.steer.rotation.y = V.steerVis;
-    // a loaded model's wheels are whatever size the artist made them
     const rr2 = w.hub.userData.radius || spec.shape.wr;
-    (w.spin || w.hub).rotation.x = wheelRoll * (spec.shape.wr / rr2) * (V.airborne ? 0.3 : 1);
+    (w.spin || w.hub).rotation.x = wheelRoll * (spec.shape.wr / rr2);
+    if (w.steer.userData.baseY === undefined) {
+      w.steer.userData.baseY = w.steer.position.y;
+      // which physics wheel this is: by where it actually sits, not its label
+      w.steer.userData.physSide = Math.sign(w.steer.position.x) || (w.side > 0 ? 1 : -1);
+    }
+    w.steer.position.y = w.steer.userData.baseY + physWheelOffset(!!w.front, w.steer.userData.physSide);
   }
 }
 
@@ -1852,14 +2041,21 @@ function updateGuideArrow(now) {
   if (!guideArrow || !carObj) return;
   if (!S.running) { guideArrow.visible = false; return; }
   const toShop = !S.job;
-  const tx = toShop ? HQ.x : S.job.stops[S.job.idx].x;
-  const tz = toShop ? HQ.z - 13 : S.job.stops[S.job.idx].z;
-  const dist = Math.hypot(tx - V.x, tz - V.z);
-  guideArrow.visible = dist > 11;
+  const goal = currentGoal();
+  const me = playerPos();
+  const dist = Math.hypot(goal.x - me.x, goal.z - me.z);
+  // in the car it hides once you are close enough to get out; on foot it
+  // shows the last few metres to the counter or the door
+  const arrived = PED.active ? dist < 6 : (S.job ? dist < 45 : dist < 30);
+  guideArrow.visible = !arrived;
   if (!guideArrow.visible) return;
   const bob = Math.sin(now * 0.0032) * 0.12;
-  guideArrow.position.set(VIEW.x, VIEW.y + spec.shape.hgt + 5.2 + bob, VIEW.z);
-  guideArrow.rotation.y = Math.atan2(tx - VIEW.x, tz - VIEW.z);
+  const onFoot = PED.active && PED.obj;
+  const ax = onFoot ? PED.obj.position.x : VIEW.x, az = onFoot ? PED.obj.position.z : VIEW.z;
+  const ay = onFoot ? PED.obj.position.y + PED_SIZE.height + 1.6 : VIEW.y + spec.shape.hgt + 5.2;
+  guideArrow.position.set(ax, ay + bob, az);
+  guideArrow.scale.setScalar(PED.active ? 0.55 : 1);
+  guideArrow.rotation.y = Math.atan2(goal.x - ax, goal.z - az);
   const col = toShop ? 0xc8453c : 0xf3b545;
   guideArrow.userData.mat.color.setHex(col);
   guideArrow.userData.mat.emissive.setHex(col);
@@ -1895,6 +2091,8 @@ function boot() {
   buildTextures();
   buildEnvMap();
   clouds = buildSky();
+  buildMoon();
+  initPost();
   world = new THREE.Group();
   scene.add(world);
   world.add(buildGround());
@@ -1936,24 +2134,40 @@ function boot() {
   step('Building Han…', () => generateCity(inst));
   step('Planting the last cedar…', () => {
     commitInstances(inst);
+    buildStreetLights();
     (inst._poleRuns || []).forEach(run => {
       const cable = buildCables(run);
       if (cable) world.add(cable);
     });
   });
+  step('Settling the ground…', () => {
+    const t0 = performance.now();
+    let err = null;
+    try { if (!initPhysicsWorld()) err = 'the physics engine did not load'; }
+    catch (e) { err = e.message || String(e); console.error('[noodles] physics world failed', e); }
+    if (err) {
+      // no second driving model to fall back on: say so and stop here
+      steps.length = 1;
+      $('loadStat').textContent = 'Could not start the physics engine (' + err + '). Try reloading, or a current Chrome, Edge, Firefox or Safari.';
+      throw new Error(err);
+    }
+    console.info('[noodles] Rapier world: ' + PHYS.ground.length + ' ground chunks, ' +
+      PHYS.statics.length + ' colliders, ' + Math.round(performance.now() - t0) + ' ms');
+  });
   step('Warming the engine…', () => {
-    buildColliderGrid();
     marker = makeMarker(); scene.add(marker);
     guideArrow = makeGuideArrow(); scene.add(guideArrow);
+    PED.obj = buildCourier(); PED.rig = PED.obj.userData.rig; scene.add(PED.obj);
     initSmoke(); initMarks();
     selectCar(STARTER);
     resetCar(true);
     applyTune();
+    applyHandling(savedHandling());
     loadTileset().then(ok => { if (ok) applyTileset(); });
     refreshWallet(); refreshJobCard();
     bindUI();
-    $('tachTrack').setAttribute('d', arcPath(0, 1));
-    $('tachRed').setAttribute('d', arcPath(0.9, 1));
+    buildTachFace();
+    fixColorSpaces(scene);
     $('loader').classList.add('off');
     setTimeout(() => $('loader').remove(), 600);
     loop();
@@ -1980,8 +2194,12 @@ let last = performance.now(), acc = 0;
 function loop() {
   requestAnimationFrame(loop);
   const now = performance.now();
-  let dt = Math.min((now - last) / 1000, 0.1);
+  const frameMs = now - last;
+  let dt = Math.min(frameMs / 1000, 0.1);
   last = now;
+  // only judge frames while the tab is in view: hidden tabs run at 1 fps
+  // (and a frame over 200 ms is a stall or a throttled pane, not load)
+  if (!document.hidden && S.running && frameMs < 200) updateQuality(frameMs, dt);
 
   readInput();
   const active = S.running && !S.paused;
@@ -1990,12 +2208,17 @@ function loop() {
     acc += dt;
     let guard = 0;
     const H = 1 / 120;
-    while (acc >= H && guard++ < 8) {
+    while (acc >= H && guard++ < 4) {
       VPREV.x = V.x; VPREV.y = V.y; VPREV.z = V.z; VPREV.yaw = V.yaw;
       stepPhysics(H);
       acc -= H;
     }
+    // A hitch (tab switch, GC pause) leaves more than 4 steps owed. Catching
+    // up in one frame makes that frame slow too, which owes still more: the
+    // spiral that turns one stutter into lag. Drop the debt instead.
+    if (acc >= H) acc = acc % H;
     const alpha = clamp(acc / H, 0, 1);
+    VIEW.alpha = alpha;
     VIEW.x = lerp(VPREV.x, V.x, alpha);
     VIEW.y = lerp(VPREV.y, V.y, alpha);
     VIEW.z = lerp(VPREV.z, V.z, alpha);
@@ -2010,10 +2233,14 @@ function loop() {
   }
 
   syncCar(dt);
+  syncCourier(dt);
+  cullFarInstances(dt);
+  updateStreetLights(dt);
   updateGuideArrow(now);
   updateSmoke(dt);
   updateCamera(dt, carObj);
   updateCompass();
+  $('hud').classList.toggle('onfoot', PED.active);
   refreshDash();
   refreshNitro();
   drawMinimap();
@@ -2023,7 +2250,7 @@ function loop() {
   if (active) updateLap(dt);
   refreshLapHud(dt);
   if (S.shadows) {
-    sunLight.target.position.set(V.x, 0, V.z);
+    { const me = playerPos(); sunLight.target.position.set(me.x, 0, me.z); }
     sunLight.target.updateMatrixWorld();
   }
   if (clouds) {
@@ -2034,7 +2261,8 @@ function loop() {
   sfx.update(V.rpm, input.thr, clamp((V.slip - 0.15) * 2.4 + V.wheelSpin, 0, 1) * (Math.hypot(V.vx, V.vz) > 4 ? 1 : 0),
     Math.hypot(V.vx, V.vz), !active);
 
-  renderer.render(scene, camera);
+  if (skyMesh) skyMesh.position.copy(camera.position);   // the sky never ends
+  drawFrame();
   for (const k in pressed) pressed[k] = false;
 }
 

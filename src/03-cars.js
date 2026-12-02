@@ -86,7 +86,9 @@ function buildGearing(c) {
 CARS.forEach(buildGearing);
 
 const PAINTS = [0x2f4f7f, 0xc8453c, 0xf7ecd6, 0x1e232b, 0x82a25c, 0xf3b545, 0xe8622a, 0x7a5a8c,
-  0x2e7d76, 0xd8dde2, 0x8a3b52, 0x3b5f3b];
+  0x2e7d76, 0xd8dde2, 0x8a3b52, 0x3b5f3b,
+  // street colours
+  0x0a0a0d, 0x1546ff, 0x00c8ff, 0x8cff1a, 0xff1f6b, 0x8a1bff, 0xffd400, 0xff5a00];
 const RIMS = [0xd7d2c6, 0x3a3f47, 0xc9a227, 0xa8b2bd, 0xc8453c, 0x1a1d22];
 
 /* ============================================================
@@ -125,12 +127,13 @@ const MODEL_CREDITS = [
   { file: 'car-halcyon-v10.glb',     subject: '2012 Lexus LFA Nurburgring Package',
     artist: 'Ddiaz Design', licence: 'CC BY-NC-SA 4.0', url: 'https://skfb.ly/prwLy' },
   { file: 'roads-tileset.glb',       subject: 'Roads & bridges tileset pack',
-    artist: 'MRowa', licence: 'CC BY-SA 4.0', url: 'https://skfb.ly/6T8oD' }
+    artist: '', licence: '', url: '' }
 ];
 
 /* Software the game is built on, credited the same way. */
 const SOFTWARE_CREDITS = [
-  { subject: 'three.js (r128)', artist: 'mrdoob and contributors', licence: 'MIT', url: 'https://threejs.org' }
+  { subject: 'three.js (r160)', artist: 'mrdoob and contributors', licence: 'MIT', url: 'https://threejs.org' },
+  { subject: 'Rapier physics (0.14)', artist: 'Dimforge', licence: 'Apache-2.0', url: 'https://rapier.rs' }
 ];
 
 const CAR_MODELS = {
@@ -226,10 +229,12 @@ function loadTileset() {
         TILE_GEO = t.geometry.clone();
         TILE_GEO.rotateX(-Math.PI / 2);      // the pack is Z-up
         TILE_MAT = t.material;
-        if (TILE_MAT.map) { TILE_MAT.map.encoding = THREE.sRGBEncoding; }
+        if (TILE_MAT.map) { TILE_MAT.map.colorSpace = THREE.SRGBColorSpace; }
         TILE_MAT.envMap = ENV;
         TILE_MAT.envMapIntensity = 0.35;
         TILE_MAT.roughness = TILE_MAT.roughness === undefined ? 0.85 : TILE_MAT.roughness;
+        roadDetail(TILE_MAT);
+        if (typeof wetRoad === 'function') wetRoad(TILE_MAT);
         TILE_MAT.needsUpdate = true;
         console.info('[noodles] tileset loaded: ' + Object.keys(tiles).length + ' tiles, using ' + TILESET.road);
         resolve(true);
@@ -381,15 +386,108 @@ function preciseBox(obj, target) {
    with the base colour and drops the diffuse term, which reads as brushed
    metal; a dielectric surface with low roughness reflects the sky cleanly and
    keeps its own colour. */
+/* Street finishes: gloss, matte and pearl as before, plus chrome (a true
+   mirror), candy (deep tinted metal) and shift (a pearl with a cool sheen
+   in its emissive term, so the colour seems to move under neon). */
+const FINISH = {
+  gloss:  { metal: 0.08, rough: 0.05, env: 2.1 },
+  matte:  { metal: 0.04, rough: 0.55, env: 0.55 },
+  pearl:  { metal: 0.25, rough: 0.1,  env: 2.4 },
+  chrome: { metal: 1.0,  rough: 0.04, env: 2.6 },
+  candy:  { metal: 0.65, rough: 0.07, env: 2.5 },
+  shift:  { metal: 0.45, rough: 0.08, env: 2.6, sheen: 0x3a2a7a }
+};
 function paintFinish(mat, cz) {
-  const matte = cz.finish === 'matte', pearl = cz.finish === 'pearl';
+  const f = FINISH[cz.finish] || FINISH.gloss;
   mat.color = new THREE.Color(cz.body);
-  mat.metalness = matte ? 0.04 : (pearl ? 0.22 : 0.06);
-  mat.roughness = matte ? 0.55 : (pearl ? 0.13 : 0.08);
+  if (cz.finish === 'chrome') mat.color.lerp(new THREE.Color(0xffffff), 0.55);
+  mat.metalness = f.metal;
+  mat.roughness = f.rough;
   mat.envMap = ENV;
-  mat.envMapIntensity = matte ? 0.55 : (pearl ? 2.0 : 1.7);
+  mat.envMapIntensity = f.env;
+  if (mat.emissive) { mat.emissive.setHex(f.sheen || 0x000000); mat.emissiveIntensity = f.sheen ? 0.35 : 1; }
+  if (mat.isMeshPhysicalMaterial) { mat.clearcoat = cz.finish === 'matte' ? 0 : 1; mat.clearcoatRoughness = 0.03; }
   mat.needsUpdate = true;
   return mat;
+}
+
+/* The road tiles are coloured from an 8-pixel palette, with an emissive map
+   that made them glow flat grey at night. Switch the glow off and lay the
+   procedural asphalt over the palette in world space: grain, tyre polish,
+   cracks and puddles, at the cost of two texture reads. The palette still
+   decides colour, so the lane markings survive and pick up the wear too. */
+function roadDetail(mat) {
+  if (!mat || !TEX.asphalt) return;
+  if (mat.emissive) mat.emissive.setHex(0x000000);
+  mat.emissiveMap = null;
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.detailMap = { value: TEX.asphalt };
+    sh.uniforms.detailRough = { value: TEX.asphaltRough || TEX.asphalt };
+    sh.vertexShader = 'varying vec2 vDetailXZ;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n vec4 dwp = vec4(transformed, 1.0);\n' +
+      '#ifdef USE_INSTANCING\n dwp = instanceMatrix * dwp;\n#endif\n' +
+      ' vDetailXZ = (modelMatrix * dwp).xz;');
+    sh.fragmentShader = 'uniform sampler2D detailMap;\nuniform sampler2D detailRough;\nvarying vec2 vDetailXZ;\n' +
+      sh.fragmentShader
+        .replace('#include <map_fragment>',
+          '#include <map_fragment>\n vec2 duv = vDetailXZ * 0.11;\n' +
+          ' vec3 det = texture2D(detailMap, duv).rgb;\n' +
+          ' diffuseColor.rgb *= clamp(det * 3.6, 0.35, 1.5) * 0.62;')
+        .replace('#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\n roughnessFactor *= mix(0.25, 1.05, texture2D(detailRough, vDetailXZ * 0.11).g);');
+  };
+  mat.customProgramCacheKey = () => 'road-detail';
+  mat.needsUpdate = true;
+}
+
+const GLOW_COLS = { blue: 0x3d9bff, pink: 0xff3fa4, green: 0x5dff8a, purple: 0xa45cff, orange: 0xff8a2a, white: 0xe8f0ff };
+let GLOW_TEX = null;
+/* Underglow: a car-shaped pool of light painted onto the tarmac. There is
+   deliberately no real light: a point light under the sills mostly lit the
+   car's own body, cost a lighting pass on every material, and still barely
+   reached the road. The pool is much wider than the car and depth-tested, so
+   the body hides the part beneath it and what shows is the spill around the
+   sides, nose and tail. */
+function glowTexture() {
+  if (GLOW_TEX || typeof document === 'undefined' || !document.createElement) return GLOW_TEX;
+  const W = 128, H = 256;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext && c.getContext('2d');
+  if (!x) return null;
+  // a stadium (the car's footprint) blurred outwards: bright under the
+  // sills, fading to nothing about a car-width beyond them
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  x.filter = 'blur(18px)';
+  x.fillStyle = 'rgba(255,255,255,0.55)';
+  const r = 26;
+  const rr = (px, py, pw, ph, rad) => {
+    x.beginPath();
+    x.moveTo(px + rad, py); x.arcTo(px + pw, py, px + pw, py + ph, rad);
+    x.arcTo(px + pw, py + ph, px, py + ph, rad); x.arcTo(px, py + ph, px, py, rad);
+    x.arcTo(px, py, px + pw, py, rad); x.closePath(); x.fill();
+  };
+  rr(22, 34, W - 44, H - 68, r);
+  x.filter = 'blur(8px)';
+  x.fillStyle = 'rgba(255,255,255,0.9)';
+  rr(36, 54, W - 72, H - 108, r * 0.6);
+  x.filter = 'none';
+  GLOW_TEX = new THREE.CanvasTexture(c);
+  return GLOW_TEX;
+}
+function addUnderglow(g, cz, len, wid, scale) {
+  if (!cz.glow || cz.glow === 'off') return;
+  const col = GLOW_COLS[cz.glow] || GLOW_COLS.blue;
+  // the texture is black outside the glow, so additive blending needs no alpha
+  const pool = new THREE.Mesh(new THREE.PlaneGeometry(wid * 2.6, len * 1.55),
+    new THREE.MeshBasicMaterial({ color: col, map: glowTexture(), transparent: true, opacity: 0.9,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+      polygonOffset: true, polygonOffsetFactor: -10, polygonOffsetUnits: -10 }));
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.y = 0.05 * scale;
+  pool.renderOrder = 2;
+  pool.castShadow = pool.receiveShadow = false;
+  g.add(pool);
+  g.userData.glowPool = pool;
 }
 
 /* Rim spokes, hub caps and brake detail are often named nothing like a wheel,
@@ -825,12 +923,7 @@ function applyGarageToModel(g, model, spec, cz, wheels, info) {
   }
 
   // ---- underglow ----
-  if (cz.glow !== 'off') {
-    const gl = new THREE.PointLight(cz.glow === 'pink' ? 0xff5ea8 : (cz.glow === 'blue' ? 0x4aa8ff : 0x7dff9a), 1.5, 12 * scale, 2);
-    gl.position.y = 0.12 * scale;
-    g.add(gl);
-    g.userData.glow = gl;
-  }
+  addUnderglow(g, cz, size.z, size.x, scale);
 }
 
 /* Rebuild a loaded model into the structure the game drives: origin on the
@@ -858,8 +951,8 @@ function adaptCarModel(source, spec, cz, cfg) {
     const mats = Array.isArray(o.material) ? o.material : [o.material];
     mats.forEach(m => {
       info.materials++;
-      if (m.map) { m.map.encoding = THREE.sRGBEncoding; info.textures++; }
-      if (m.emissiveMap) m.emissiveMap.encoding = THREE.sRGBEncoding;
+      if (m.map) { m.map.colorSpace = THREE.SRGBColorSpace; info.textures++; }
+      if (m.emissiveMap) m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
       if (m.isMeshStandardMaterial) { m.envMap = ENV; m.envMapIntensity = 0.9; }
 
       /* Exporters often mark opaque bodywork as blended, sometimes with a
@@ -1148,6 +1241,7 @@ function makeBlobShadow(L) {
   blob.position.y = 0.05;
   blob.renderOrder = 2;
   blob.userData.isWheel = true;
+  blob.userData.blob = true;
   return blob;
 }
 
@@ -1312,12 +1406,7 @@ function buildCarMesh(spec, cz) {
   g.userData.wheels = wheels;
 
   // underglow
-  if (cz.glow !== 'off') {
-    const gl = new THREE.PointLight(cz.glow === 'pink' ? 0xff5ea8 : (cz.glow === 'blue' ? 0x4aa8ff : 0x7dff9a), 1.5, 12, 2);
-    gl.position.y = 0.12;
-    g.add(gl);
-    g.userData.glow = gl;
-  }
+  addUnderglow(g, cz, L, W, 1);
 
   // noodle tray on the parcel shelf
   const tray = new THREE.Group();
@@ -1350,6 +1439,7 @@ function buildCarMesh(spec, cz) {
   blob.position.y = 0.05;
   blob.renderOrder = 2;
   blob.userData.isWheel = true;          // keep it off the chassis so ride height doesn't lift it
+  blob.userData.blob = true;             // shown only with shadows off (syncBlobShadow)
   g.add(blob);
 
   // everything that isn't a wheel rides on the chassis, so ride height moves the body
@@ -1412,18 +1502,6 @@ function rpmToSpeed(rpm, g) {
   return rpm * TAU / 60 * wheelRadius() / r;
 }
 
-/* Tyre curve: linear up to the peak, then a falloff. The falling tail is what makes a
-   slide hold instead of snapping straight — the rear gives up more of it than the front,
-   so counter-steer still has something to bite on. */
-function tyreForce(slip, C, grip, falloff) {
-  const s = Math.abs(slip);
-  const peak = grip / C;
-  let F;
-  if (s <= peak) F = C * s;
-  else F = grip * (1 - falloff * clamp((s - peak) / (peak * 3.5), 0, 1));
-  return -Math.sign(slip) * F;
-}
-
 const input = { thr: 0, brk: 0, left: 0, right: 0, hand: false, clutch: false, boost: false };
 let autoBox = false;
 
@@ -1450,40 +1528,10 @@ function resetCar(toHQ) {
   V.y = terrainH(V.x, V.z); V.gear = 1; V.rpm = spec.idle;
 }
 
-function stepPhysics(dt) {
-  const aStart = Math.atan2(V.vx, V.vz);
-  const s = spec.shape;
-  // Handling is driven by the car's real dimensions, not the cosmetic scale, so
-  // the size slider changes how it looks and nothing about how it drives.
-  const s0 = spec.shape0 || s;
-  const mass = spec.mass, Iz = mass * 1.42;
-  const a = s0.wb * 0.48, b = s0.wb * 0.52;   // CG to axles
-
-  // steering: less lock the faster you go, more lock on drift-spec cars
-  const speed = Math.hypot(V.vx, V.vz);
-  const lockMax = TUNE.steer.lockLow * (s0.angle || 1);
-  const lock = lerp(lockMax, TUNE.steer.lockHigh, clamp(speed / TUNE.steer.lockFade, 0, 1));
-  const cmd = (input.left - input.right);   // +yaw turns left with forward = (sin,cos)
-  const rate = (Math.sign(cmd) !== Math.sign(V.steerCmd) && cmd !== 0) ? TUNE.steer.counterRate : TUNE.steer.rate;
-  V.steerCmd = lerp(V.steerCmd, cmd, clamp(dt * rate, 0, 1));
-  V.steer = V.steerCmd * lock;
-
-  const surf = surfaceAt(V.x, V.z);
-  V.surface = surf;
-  // Rally cars keep far more of their grip on loose ground, up to but never
-  // beyond what they would have on tarmac. spec.offroad is 1 for a road car.
-  const loose = surf === SURF.road ? 1 : Math.min(spec.offroad || 1, 1 / Math.max(surf.grip, 0.01));
-  const mu = TUNE.grip.base * spec.grip * (1 + 0.035 * upgradeLevel(spec.id, 'tyres')) * surf.grip * loose;
-  // Downforce: without it, high-speed cornering is capped at about 1g and the
-  // car feels like it refuses to turn above 120 km/h.
-  const vSq = V.vLong * V.vLong;
-  const load = mass * 9.81 * (1 + TUNE.grip.downforce * vSq / 1000);
-
-  // forward / lateral velocities in body frame
-  const fx = Math.sin(V.yaw), fz = Math.cos(V.yaw);
-  V.vLong = V.vx * fx + V.vz * fz;
-  V.vLat = V.vx * fz - V.vz * fx;
-
+/* Engine, clutch, gearbox and nitrous. Shared by the Rapier car and the
+   fallback model: both read the revs and gear from here and turn them into
+   force their own way. */
+function updateEngine(dt) {
   // Handbrake at a standstill holds the car for a launch, and the clutch stays
   // out so the revs build. Throttle plus brake together is a line-lock burnout:
   // the fronts hold, the rears light up.
@@ -1497,7 +1545,14 @@ function stepPhysics(dt) {
 
   // engine + gearbox
   const idle = spec.idle;
-  const wheelRpm = speedToRpm(V.vLong, V.gear === 0 ? 1 : V.gear);
+  /* Revs come from how fast the driven wheels turn. Gripping, that is the
+     car's speed along its nose. Sideways or spinning up, the rears turn
+     faster than that: the car's real speed plus the wheelspin (set from the
+     friction circle in 03-physics.js, so a low gear with more force at the
+     wheel spins harder and revs higher). The Rapier car supplies V.wheelV;
+     without it, the old rule. */
+  const wheelV = V.wheelV !== undefined ? V.wheelV : V.vLong;
+  const wheelRpm = speedToRpm(wheelV, V.gear === 0 ? 1 : V.gear);
   V.clutch = Math.max(0, V.clutch - dt);
   const engaged = V.clutch <= 0 && !input.clutch && V.gear !== 0 && !launching && !burnout;
   if (engaged && V.launchSlip <= 0) V.rpm = lerp(V.rpm, Math.max(idle, wheelRpm), clamp(dt * 12, 0, 1));
@@ -1510,8 +1565,18 @@ function stepPhysics(dt) {
   V.rpm = clamp(V.rpm, idle * 0.7, spec.redline * 1.06);
 
   if (autoBox && engaged) {
-    if (V.rpm > spec.redline * 0.93 && V.gear < spec.ratios.length) shiftUp();
-    else if (V.gear > 1 && speedToRpm(V.vLong, V.gear - 1) < spec.redline * 0.62) shiftDown();
+    // Shift on road speed, never on wheelspin: in a drift the revs sit on the
+    // limiter by design and the box must hold the gear, as a driver would.
+    const roadV = Math.max(Math.abs(V.vLong), Math.hypot(V.vx, V.vz) * 0.9);
+    // Sideways on the power it drops to the lowest gear that will not
+    // over-rev at road speed (kickdown, as a driver would) and holds it
+    // nearer the limiter, so a drift keeps its revs and its drive.
+    const drifting = V.driftCtl && input.thr > 0.5 && V.slip > 0.2;
+    if (drifting && V.gear > 1 && speedToRpm(roadV, V.gear - 1) < spec.redline * 0.9) shiftDown();
+    else if (speedToRpm(roadV, V.gear) > spec.redline * (drifting ? 0.99 : 0.93) && V.gear < spec.ratios.length) shiftUp();
+    // judge by how fast the car is really travelling: sideways in a drift
+    // the speed along the nose collapses, and a downshift mid-slide spins it
+    else if (V.gear > 1 && speedToRpm(Math.max(Math.abs(V.vLong), Math.hypot(V.vx, V.vz) * 0.9), V.gear - 1) < spec.redline * 0.62) shiftDown();
     if (V.gear === 0) V.gear = 1;
   }
 
@@ -1534,323 +1599,20 @@ function stepPhysics(dt) {
     if (hasNitro) V.nitro = clamp(V.nitro + TUNE.nitro.refill * dt, 0, 1);
   }
 
-  // engine braking
-  if (engaged && input.thr < 0.05) drive -= Math.sign(V.vLong) * (spec.peakTq * 0.09) * Math.abs(gearRatio(V.gear)) * spec.final / wheelRadius() * 0.1;
-
-  // brakes — a burnout only holds with the front axle, so half the force
-  let braking = input.brk * mass * TUNE.power.brakeForce;
-  if (burnout) braking *= 0.45;
-  if (Math.abs(V.vLong) > 0.4) drive -= Math.sign(V.vLong) * braking;
-  else if (input.brk > 0.1) { V.vLong *= 0.86; }
-
-  // handbrake locks the rear
-  const hand = input.hand ? 1 : 0;
-  if (hand && !launching) drive -= Math.sign(V.vLong) * mass * 3.2;
-
-  // longitudinal traction limit — spin the wheels on dirt
-  // weight shifts rearward on a dumped clutch, so there is briefly more to push against
-  const squat = V.launchSlip > 0 ? 1.18 : 1;
-  // Loose ground puts a hard ceiling on how much power reaches the ground: a
-  // road car simply spins its wheels, a rally car puts it down.
-  const looseDrive = surf === SURF.road ? 1 : clamp(0.46 + 0.6 * ((spec.offroad || 1) - 1), 0.46, 1.1);
-  const maxDrive = mu * load * (spec.drive === 'awd' ? 0.85 : 0.46) * squat * looseDrive;
-  const wanted = drive;
-  drive = clamp(drive, -maxDrive, maxDrive);
-  V.wheelSpin = lerp(V.wheelSpin, clamp((Math.abs(wanted) - maxDrive) / (maxDrive + 1), 0, 1.4), clamp(dt * 8, 0, 1));
-  if (burnout) V.wheelSpin = Math.max(V.wheelSpin, 0.6 + input.thr * 0.6);
-
-  // slip angles (bicycle model)
-  const u = Math.max(Math.abs(V.vLong), 2.5) * Math.sign(V.vLong || 1);
-  const af = Math.atan2(V.vLat + V.yawRate * a, Math.abs(u)) - V.steer * Math.sign(u);
-  const ar = Math.atan2(V.vLat - V.yawRate * b, Math.abs(u));
-
-  // Cornering stiffness sized so each axle peaks at ~8 deg of slip. Softer than this
-  // and the tyres deform too long before making force, which reads as floaty.
-  const Cf = TUNE.grip.stiffFront * mass, Cr = TUNE.grip.stiffRear * mass;
-  // front gives up before the rear: the car pushes wide rather than
-  // snapping around, so a slide is something you ask for, not something you're handed
-  let gripF = mu * load * TUNE.grip.front;
-  // A car's own stability: how planted its rear axle is. The heavy all-wheel-drive
-  // cars should not be as eager to step out as a shop-built drift car.
-  const stab = spec.stab || 1;
-  /* Tarmac gives up some grip once the car is genuinely sideways, so a road
-   drift holds its angle instead of gripping up. Scaled by how much grip the
-   surface has to start with, and by the car's stability. */
-  const slipPre = Math.abs(Math.atan2(V.vLat, Math.max(Math.abs(V.vLong), 0.5)));
-  const looseGate = clamp((slipPre - TUNE.drift.slideSlip) / 0.28, 0, 1) *
-    clamp(surf.grip, 0, 1) / stab;
-  const loosen = 1 - (1 - TUNE.drift.slideGrip) * clamp(looseGate, 0, 1);
-  let gripR = mu * load * TUNE.grip.rear * stab * surf.rear *
-    (hand ? TUNE.drift.handbrakeRear : 1) * (1 - clamp(V.wheelSpin * 0.42, 0, 0.5));
-  // Friction circle: grip spent driving the wheels isn't available for cornering.
-  // This is what lets you hold a slide on the throttle and tighten it by lifting.
-  const rearShare = spec.drive === 'awd' ? 0.45 : 1;
-  const frontShare = spec.drive === 'awd' ? 0.55 : 0;
-  const fxRear = Math.abs(drive) * rearShare + (input.brk > 0 ? braking * 0.4 : 0);
-  const fxFront = Math.abs(drive) * frontShare + (input.brk > 0 ? braking * 0.6 : 0);
-  gripF *= loosen;
-  gripR *= loosen;
-  gripR = Math.sqrt(Math.max(gripR * gripR * 0.09, gripR * gripR - fxRear * fxRear));
-  // Lifting restores rear grip instantly, which snaps a drift straight the moment
-  // you breathe off. Remember the lowest recent value and let it return slowly,
-  // so you can feather the throttle and hold the angle.
-  if (gripR < (V.gripRMem || 1e9)) V.gripRMem = gripR;
-  else V.gripRMem = lerp(V.gripRMem || gripR, gripR, clamp(dt / Math.max(TUNE.drift.liftHold, 0.01), 0, 1));
-  gripR = Math.min(gripR, V.gripRMem);
-  gripF = Math.sqrt(Math.max(gripF * gripF * 0.16, gripF * gripF - fxFront * fxFront));
-  let Fyf = tyreForce(af, Cf, gripF, TUNE.grip.falloffFront);
-  let Fyr = tyreForce(ar, Cr, gripR, TUNE.grip.falloffRear / stab);
-  if (V.airborne) { Fyf *= 0.05; Fyr *= 0.05; drive *= 0.05; }
-
-  // aero: Cd ~0.36 over a frontal area of roughly track x 1.25 m
-  const frontal = (spec.shape0 ? spec.shape0.wid : s.wid) * 1.25;
-  const aLong = drive / mass + V.yawRate * V.vLat
-    - Math.sign(V.vLong) * (0.5 * 1.2 * TUNE.power.dragCd * frontal * V.vLong * V.vLong) / mass
-    - Math.sign(V.vLong) * Math.abs(V.vLat) * TUNE.drift.scrub
-    - V.vLong * (1 - surf.roll) / (spec.offroad || 1) * TUNE.power.rollResist;
-  const aLat = (Fyf * Math.cos(V.steer) + Fyr) / mass - V.yawRate * V.vLong;
-  const yawAcc = (a * Fyf * Math.cos(V.steer) - b * Fyr) / Iz;
-
-  // A slide bleeds energy because the tyres destroy the sideways velocity. Feed
-  // part of that back along the car so a drift carries speed.
-  const slipNow = Math.abs(Math.atan2(V.vLat, Math.max(Math.abs(V.vLong), 0.5)));
-  // Forwards only. Reversing puts the car at a permanent huge slip angle, so
-  // feeding scrub back along the car pumped reverse speed without limit — turn
-  // the wheel while backing up and you accelerated for ever.
-  if (slipNow > 0.08 && V.vLong > 3) {
-    /* Sideways speed is traded for forward speed, never added: the total is
-   clamped so a series of flicks cannot pump the car past its top speed. */
-    const sp0 = Math.hypot(V.vLong, V.vLat);
-    const tyreLat = Math.abs((Fyf * Math.cos(V.steer) + Fyr) / mass);
-    const w = smooth(clamp((slipNow - 0.08) / TUNE.drift.recoverBand, 0, 1));
-    const onPower = TUNE.drift.coastCarry + (1 - TUNE.drift.coastCarry) * clamp(input.thr, 0, 1);
-    V.vLong += tyreLat * TUNE.drift.recover * w * onPower * dt;
-    if (input.thr < 0.15) V.vLong -= tyreLat * TUNE.drift.coastDrag * w * dt;
-    const sp1 = Math.hypot(V.vLong, V.vLat);
-    if (sp1 > sp0 && sp1 > 1e-6) {
-      const k = sp0 / sp1;
-      V.vLong *= k;
-      V.vLat *= k;
-    }
-  }
-
-  V.aLong = aLong; V.aLat = aLat;
-  V.vLong += aLong * dt;
-  V.vLat += aLat * dt;
-  V.yawRate += yawAcc * dt;
-  /* A spin and a drift look identical to a damper, so they are told apart by the
-   input: steering into the slide is a spin, opposite lock is a drift. */
-  // Compare the steering with which way the car is SLIDING, not which way it is
-  // rotating: yaw rate flips sign the instant the car starts coming back, so a
-  // driver holding opposite lock got read as having given up.
-  // The deadzone matters: steering input decays smoothly, so "hands off" still
-  // leaves a sliver of command. Without a threshold that sliver reads as
-  // deliberate opposite lock and the car helpfully lets you spin.
-  const counterSteering = Math.abs(V.vLat) > 1.5 && Math.abs(V.steerCmd) > 0.15 &&
-    Math.sign(V.steerCmd) !== Math.sign(V.vLat);
-  const trust = counterSteering ? TUNE.drift.counterTrust : 1;
-  V.yawRate *= (1 - (TUNE.drift.yawDamp + TUNE.drift.autoSettle * trust) * dt);
-
-  // slope: gravity component along the hill
-  const n = terrainNormal(V.x, V.z);
-  // Real gravity. It was once multiplied by 1.9 so cars would slide off steep
-  // cone flanks; on a road climb that nearly doubled the pull backwards and made
-  // every car feel short of power going uphill.
-  const slopeF = new THREE.Vector3(n.x, 0, n.z).multiplyScalar(9.81 * TUNE.power.slopeGravity);
-  V.vLong += (slopeF.x * fx + slopeF.z * fz) * dt;
-  V.vLat += (slopeF.x * fz - slopeF.z * fx) * dt;
-
-  /* Drift stabiliser: rotates velocity toward the nose to keep speed through a
-   slide, limits yaw rate, and catches the car short of a spin. */
-  const spNow = Math.hypot(V.vLong, V.vLat);
-  if (spNow > 3.5) {
-    const slipMag = Math.abs(Math.atan2(V.vLat, Math.abs(V.vLong)));
-
-    // Rotate the velocity vector toward where the nose points. A true rotation,
-    // so speed is preserved through a slide.
-    if (V.vLong > 0 && !V.driftCtl) {
-      // Quadratic, so a deliberate 20-40 deg drift is barely corrected while a
-      // 60 deg spin is caught hard.
-      const rate = clamp(slipMag / 0.9, 0, 1) * clamp(slipMag / 0.9, 0, 1)
-        * (0.55 + surf.grip * 0.75) * TUNE.drift.redirect;
-      const d = Math.min(rate * dt, slipMag);
-      const c = Math.cos(d), sn = Math.sin(d) * Math.sign(V.vLat);
-      const nl = V.vLong * c + V.vLat * sn;
-      const nt = V.vLat * c - V.vLong * sn;
-      V.vLong = nl; V.vLat = nt;
-    }
-
-    // Never rotate faster than the car's speed can justify. The floor matters:
-    // set it too low and the cap also strangles low-speed manoeuvring.
-    const maxYaw = clamp(spNow / TUNE.drift.maxYawDiv, TUNE.drift.maxYawFloor, TUNE.drift.maxYawCeil);
-    V.yawRate = clamp(V.yawRate, -maxYaw, maxYaw);
-
-    // past ~55 deg a slide stops being recoverable and just spins: pull it back
-    if (slipMag > TUNE.drift.catchAngle) {
-      const over = clamp((slipMag - TUNE.drift.catchAngle) / 0.5, 0, 1);
-      V.yawRate -= Math.sign(V.yawRate) * over * TUNE.drift.catchStrength * trust * dt;
-      V.vLat -= V.vLat * over * 2.2 * dt;
-    }
-  }
-
-  V.spPrev = Math.hypot(V.vLong, V.vLat);
-
-  /* Drift controller (cars with driftCtrl). Past a threshold slip angle,
-   steering sets how fast the path turns rather than the wheel angle: more lock
-   turns harder, centred holds the angle and runs on, opposite lock unwinds. */
-  if (spec.driftCtrl !== false && V.vLong > 6) {
-    const spdC = Math.hypot(V.vLong, V.vLat);
-    const slipC = Math.atan2(V.vLat, Math.abs(V.vLong));
-    V.driftCool = Math.max(0, (V.driftCool || 0) - dt);
-    // just after a drift ends, it takes a deliberate slide to start another,
-    // so the car does not swing straight back into one on its own
-    const enter = TUNE.drift.ctrlEnter * (V.driftCool > 0 ? 1.8 : 1);
-    const on = V.driftCtl ? Math.abs(slipC) > TUNE.drift.ctrlExit : Math.abs(slipC) > enter;
-    if (on && !V.driftCtl) V.driftDir = -Math.sign(slipC);   // which way the corner goes
-    if (!on && V.driftCtl) {
-      /* The tyres bite as the drift ends: the rotation that was unwinding the
-         car stops there, instead of carrying it past straight and into a slide
-         the other way. */
-      V.yawRate *= TUNE.drift.ctrlSettle;
-      V.driftCool = 0.35;
-    }
-    V.driftCtl = on;
-    if (on) {
-      const dir = V.driftDir || -Math.sign(slipC);
-      const tIn = clamp(V.steerCmd * dir, -1, 1);            // + into the corner, - counter
-      // the path turns only as hard as you ask it to
-      const wMax = TUNE.drift.ctrlTurn * clamp(spdC / 20, 0.7, 1.3);
-      const pathRate = dir * Math.max(0, tIn) * wMax;
-      // the angle is held at a target: throttle opens it, counter-steer closes it
-      const thr = clamp(input.thr, 0, 1);
-      const counter = Math.max(0, -tIn);                     // 0..1 of opposite lock
-      const targetSlip = TUNE.drift.ctrlAngle * (0.55 + 0.45 * thr) * Math.max(0, 1 - counter * 1.6);
-      // signed in the drift's own sense: goes negative if the car swings past
-      // straight, so the correction always pushes back toward the target rather
-      // than further round (an unsigned angle pushed the wrong way after overshoot)
-      const slipMag = -slipC * dir;
-      // opposite lock should close the angle decisively, not drift out of it
-      const hold = TUNE.drift.ctrlHold * (1 + counter * TUNE.drift.ctrlUnwind);
-      const bodyTarget = pathRate + dir * hold * (targetSlip - slipMag);
-      V.yawRate = lerp(V.yawRate, bodyTarget, clamp(dt * TUNE.drift.ctrlYawRate, 0, 1));
-      /* The controller owns the direction of travel: it is last frame's heading plus
-   the requested turn, not the tyres' result plus a correction. */
-      const aWant = aStart + pathRate * dt;
-      let bWant = aWant - V.yaw;
-      bWant = Math.atan2(Math.sin(bWant), Math.cos(bWant));
-      const beta = Math.atan2(V.vLat, V.vLong);
-      let db = bWant - beta;
-      db = Math.atan2(Math.sin(db), Math.cos(db));
-      const b2 = beta + db * TUNE.drift.ctrlBlend;
-      V.vLong = spdC * Math.cos(b2);
-      V.vLat = spdC * Math.sin(b2);
-    }
-  } else {
-    V.driftCtl = false;
-  }
-
-  /* Visual steering angle for the front wheels. In a sustained slide they sit
-     on opposite lock; while the car is rotating they come back to straight. */
-  {
-    const slipS = Math.atan2(V.vLat, Math.max(Math.abs(V.vLong), 0.5));
-    const lockVis = TUNE.steer.lockLow * 1.15;
-    const counter = clamp(slipS * TUNE.drift.visCounter, -lockVis, lockVis);
-    const turning = clamp(Math.abs(V.yawRate) / TUNE.drift.visTurn, 0, 1);
-    const gate = smooth(clamp((Math.abs(slipS) - 0.1) / 0.22, 0, 1)) * (V.vLong > 2 ? 1 : 0);
-    const target = lerp(V.steer, counter * (1 - turning * 0.9), gate);
-    V.steerVis += (target - V.steerVis) * clamp(dt * TUNE.drift.visRate, 0, 1);
-  }
-
-  // reverse is geared short and speed-limited, like a real gearbox
-  if (V.vLong < 0) {
-    const revCap = TUNE.power.reverseMax;
-    if (-V.vLong > revCap) V.vLong = -revCap;
-  }
-
-  V.yaw += V.yawRate * dt;
-  V.vx = V.vLong * fx + V.vLat * fz;
-  V.vz = V.vLong * fz - V.vLat * fx;
-
-  const nx = V.x + V.vx * dt, nz = V.z + V.vz * dt;
-  V.x = nx; V.z = nz;
-
-  // vertical: follow terrain, allow small air time off crests
-  const ground = terrainH(V.x, V.z);
-  if (V.y > ground + 0.12 || V.vy > 0) {
-    V.vy -= 26 * dt;
-    V.y += V.vy * dt;
-    V.airborne = V.y > ground + 0.25;
-    if (V.y <= ground) { 
-      if (V.vy < -9) sfx.thud(clamp(-V.vy / 26, 0, 1));
-      V.y = ground; V.vy = 0; V.airborne = false;
-    }
-  } else {
-    const climb = ground - V.y;
-    if (climb > 0.55 && Math.abs(V.vLong) > 6) {   // hit a wall of rock
-      V.vLong *= 0.55;
-    }
-    V.y = lerp(V.y, ground, clamp(dt * 34, 0, 1));
-    const dropRate = (ground - V.y) / Math.max(dt, 0.001);
-    if (dropRate < -14) { V.vy = -2; }
-    V.airborne = false;
-  }
-
-  // world bounds
-  if (Math.abs(V.x) > BOUND_X) { V.x = Math.sign(V.x) * BOUND_X; V.vx *= -0.3; V.vLong *= 0.6; }
-  if (Math.abs(V.z) > BOUND_Z) { V.z = Math.sign(V.z) * BOUND_Z; V.vz *= -0.3; V.vLong *= 0.6; }
-
-  // drift bookkeeping
-  const sp = Math.hypot(V.vx, V.vz);
-  V.slip = sp > 2.5 ? Math.abs(Math.atan2(V.vLat, Math.abs(V.vLong))) : 0;
-  V.driftAngle = V.slip;
-
-  // below walking pace with no throttle, stop integrating tiny forces: they only
-  // produce a shimmer on a stationary car
-  if (launching) {
-    // the handbrake holds it: bleed off any creep so revs can build cleanly
-    V.vLong *= 0.55; V.vLat *= 0.55;
-    V.vx = V.vLong * fx + V.vLat * fz;
-    V.vz = V.vLong * fz - V.vLat * fx;
-  }
-  if (Math.abs(V.vLong) < 0.25 && Math.abs(V.vLat) < 0.25 && input.thr < 0.05) {
-    V.vx = 0; V.vz = 0; V.vLong = 0; V.vLat = 0; V.yawRate *= 0.5;
-  }
-
-  collide(dt);
+  return { launching, burnout, engaged, drive };
 }
 
-/* ---------- collisions against buildings, trees, posts ---------- */
-const CAR_R = 1.5;
+/* One physics step. The car is a Rapier rigid body on raycast wheels; see
+   src/03-physics.js. There is no second driving model: if Rapier failed to
+   start, boot() says so on the loading screen instead of falling back. */
+function stepPhysics(dt) {
+  if (!PHYS.ok) return;
+  if (PED.active) pedStep(dt);        // the courier moves first; the world then steps both
+  stepPhysicsRapier(dt);
+}
+
+/* ---------- props that give way ---------- */
 let lastCrash = 0;
-
-/* colliders are bucketed into cells: a query tests a dozen boxes, not thousands */
-const CELL = 60;
-const cellMap = new Map();
-const cellKey = (cx, cz) => cx * 10007 + cz;
-function buildColliderGrid() {
-  cellMap.clear();
-  for (let i = 0; i < colliders.length; i++) {
-    const c = colliders[i];
-    const x0 = Math.floor((c.x - c.hw - 4) / CELL), x1 = Math.floor((c.x + c.hw + 4) / CELL);
-    const z0 = Math.floor((c.z - c.hd - 4) / CELL), z1 = Math.floor((c.z + c.hd + 4) / CELL);
-    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
-      const k = cellKey(cx, cz);
-      let arr = cellMap.get(k);
-      if (!arr) { arr = []; cellMap.set(k, arr); }
-      arr.push(c);
-    }
-  }
-}
-const _near = [];
-function nearbyColliders(x, z) {
-  _near.length = 0;
-  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
-  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-    const arr = cellMap.get(cellKey(cx + i, cz + j));
-    if (arr) for (let k = 0; k < arr.length; k++) if (_near.indexOf(arr[k]) < 0) _near.push(arr[k]);
-  }
-  return _near;
-}
 
 /* Knock a lamp post down: instanced geometry can't be deleted, so the instance
    is collapsed to nothing and its collider retired. */
@@ -1884,80 +1646,13 @@ function breakRail(seg) {
   }
 }
 
-function collide(dt) {
-  const r = CAR_R + spec.shape.len * 0.22;
-  const list = nearbyColliders(V.x, V.z);
-  for (let i = 0; i < list.length; i++) {
-    const c = list[i];
-    if (c.broken) continue;
-    // On the mountain, laps stack above each other: a rail on the road above
-    // must not stop a car driving along the road below it.
-    if (c.y0 !== undefined && V.y + 1.5 < c.y0) continue;
-    const dx = V.x - c.x, dz = V.z - c.z;
-    if (Math.abs(dx) > c.hw + r + 2 || Math.abs(dz) > c.hd + r + 2) continue;
-    if (V.y > c.h) continue;
-    // closest point on AABB
-    const cx = clamp(V.x, c.x - c.hw, c.x + c.hw);
-    const cz2 = clamp(V.z, c.z - c.hd, c.z + c.hd);
-    let ox = V.x - cx, oz = V.z - cz2;
-    let d = Math.hypot(ox, oz);
-    if (d > r) continue;
-    if (d < 0.0001) { ox = dx || 1; oz = dz; d = Math.hypot(ox, oz); }
-    const nxr = ox / d, nzr = oz / d;
-    const vn = V.vx * nxr + V.vz * nzr;
-    // Guard rails hold a car that brushes them and give way to one that hits
-    // them hard, taking a good bite out of its speed on the way through.
-    if (c.rail && vn < 0 && -vn > TUNE.world.railBreak) {
-      breakRail(c.seg);
-      V.vx *= 0.72; V.vz *= 0.72;
-      const fxr = Math.sin(V.yaw), fzr = Math.cos(V.yaw);
-      V.vLong = V.vx * fxr + V.vz * fzr;
-      V.vLat = V.vx * fzr - V.vz * fxr;
-      onImpact(-vn * 0.6, false);
-      continue;
-    }
-    if (c.soft) {
-      // saplings, bushes, lamp posts: they scrub speed and shake the car, never trap it
-      if (vn < 0) {
-        const impact = -vn;
-        V.vx *= 0.99; V.vz *= 0.99;
-        const fxs = Math.sin(V.yaw), fzs = Math.cos(V.yaw);
-        V.vLong = V.vx * fxs + V.vz * fzs;
-        V.vLat = V.vx * fzs - V.vz * fxs;
-        if (c.parts && impact > 5) breakProp(c);
-        if (impact > 9 && performance.now() - lastCrash > 320) {
-          lastCrash = performance.now();
-          sfx.crash(0.25); onImpact(impact * 0.35, true);
-        }
-      }
-      continue;
-    }
-    const push = r - d;
-    V.x += nxr * push; V.z += nzr * push;
-    if (vn < 0) {
-      const impact = -vn;
-      V.vx -= 1.34 * vn * nxr;
-      V.vz -= 1.34 * vn * nzr;
-      V.vx *= 0.72; V.vz *= 0.72;
-      const fx = Math.sin(V.yaw), fz = Math.cos(V.yaw);
-      V.vLong = V.vx * fx + V.vz * fz;
-      V.vLat = V.vx * fz - V.vz * fx;
-      V.yawRate *= 0.5;
-      if (impact > 5 && performance.now() - lastCrash > 180) {
-        lastCrash = performance.now();
-        sfx.crash(clamp(impact / 26, 0.15, 1));
-        onImpact(impact, false);
-      }
-    }
-  }
-}
-
 /* ---------- camera ---------- */
 const CAM = {
   mode: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), shake: 0,
   orbitYaw: 0, orbitPitch: 0, dragging: false, lookBack: false
 };
 function updateCamera(dt, carObj) {
+  if (typeof PED !== 'undefined' && PED.active) { updatePedCamera(dt); return; }
   const sp = Math.hypot(V.vx, V.vz);
   // draw from the interpolated pose, not the raw physics state
   const cx = typeof VIEW !== 'undefined' ? VIEW.x : V.x;

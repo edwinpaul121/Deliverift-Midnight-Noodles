@@ -11,6 +11,7 @@
     "models:compress": "gltf-transform optimize public/models/IN.glb public/models/OUT.glb --texture-size 1024 --compress draco"
   },
   "devDependencies": {
-    "three": "0.128.0"
+    "@dimforge/rapier3d-compat": "0.14.0",
+    "three": "0.160.0"
   }
 }

@@ -155,7 +155,9 @@ function addBuilding(x, z, type, road, inst) {
   buildings.push(b);
 
   const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
-  colliders.push({ x, z, hw: (w * c + d * s) / 2, hd: (w * s + d * c) / 2, h });
+  // hw/hd: the axis-aligned box the fallback model collides with; bw/bd/rot:
+  // the building's true footprint, which the Rapier world uses
+  colliders.push({ x, z, hw: (w * c + d * s) / 2, hd: (w * s + d * c) / 2, h, bw: w / 2, bd: d / 2, rot });
 
   // queue instances
   inst.wall[type === 'house' ? 'house' : (type === 'shop' ? 'shop' : 'tower')].push(
@@ -232,6 +234,7 @@ function scatterGreen(x, z, inst, kind, forceCount) {
   }
 }
 
+const LAMPS = [];          // every street lamp: position, ground height, its collider (for broken)
 function lampsAlong(path, inst, sealed) {
   const spacing = sealed ? 24 : 55;
   for (let i = 0; i < path.pts.length - 1; i++) {
@@ -256,7 +259,9 @@ function lampsAlong(path, inst, sealed) {
         const bulb = { x, y: pavementH(x, z) + 8.4, z, rot, sx: 1, sy: 1, sz: 1, colIdx: 0 };
         inst.lamp.push(pole);
         inst.bulb.push(bulb);
-        colliders.push({ x, z, hw: 0.45, hd: 0.45, h: 9, soft: true, parts: [pole, bulb] });
+        const col = { x, z, hw: 0.45, hd: 0.45, h: 9, soft: true, parts: [pole, bulb] };
+        colliders.push(col);
+        LAMPS.push({ x, z, ground: pavementH(x, z), col });
       } else {
         inst.post.push({ x, y: 0, z, s: 1 });
       }
@@ -274,23 +279,75 @@ function makeInstancers() {
   };
 }
 
+/* Small props stop being drawn past a set range: an air-con unit 400 m away
+   is a pixel, and at night the fog has it anyway. Checked a few times a
+   second, per map square, against the camera. */
+const INST_FAR = [];
+let instFarT = 0;
+function cullFarInstances(dt) {
+  instFarT -= dt;
+  if (instFarT > 0 || !camera) return;
+  instFarT = 0.2;
+  const cp = camera.position;
+  for (const f of INST_FAR) {
+    const bs = f.im.boundingSphere;
+    f.im.visible = Math.hypot(bs.center.x - cp.x, bs.center.z - cp.z) - bs.radius < f.far;
+  }
+}
+
 function commitInstances(inst) {
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
   const v3 = new THREE.Vector3(), s3 = new THREE.Vector3();
 
+  /* Bucketed by colour AND by 192 m map square. One instanced mesh per
+     colour over the whole map can never be culled (its bounds are the map),
+     so every tree and wall was drawn every frame, behind you included. Per
+     square, each mesh has tight bounds and three.js skips the ones off
+     screen, in the shadow pass too. A colour's material is shared by all its
+     squares, so this adds draw calls only for squares actually in view. */
+  const CHUNK = 320;
+  const _col = new THREE.Color();
   function build(list, geo, colors, opts) {
     opts = opts || {};
-    // bucket by colour: one instanced mesh per colour
+    // Colour rides on each instance (setColorAt), so one material covers every
+    // colour of a kind and a square needs one batch, not one per colour. Only
+    // a different texture (the tower facades) or a colour-matched glow (neon)
+    // still needs its own material.
+    const perColour = !!(opts.texSet || opts.glowSelf);
+    const mats = {};
     const buckets = {};
     for (const it of list) {
       const k = it.colIdx || 0;
-      (buckets[k] = buckets[k] || []).push(it);
+      const mk = perColour ? k : 0;
+      const key = mk + '|' + Math.floor(it.x / CHUNK) + ',' + Math.floor(it.z / CHUNK);
+      (buckets[key] = buckets[key] || { k: mk, items: [] }).items.push(it);
     }
-    for (const k in buckets) {
-      const items = buckets[k];
+    for (const key in buckets) {
+      const { k, items } = buckets[key];
+      const mat = mats[k] || (mats[k] = makeMat(k));
+      const im = new THREE.InstancedMesh(geo, mat, items.length);
+      im.castShadow = opts.cast !== false;
+      im.receiveShadow = opts.receive !== false;
+      items.forEach((it, i) => {
+        it.im = im; it.idx = i;
+        e.set(0, it.rot || 0, 0); q.setFromEuler(e);
+        v3.set(it.x, it.y, it.z);
+        s3.set(it.sx || 1, it.sy || 1, it.sz || 1);
+        m4.compose(v3, q, s3);
+        im.setMatrixAt(i, m4);
+        if (!perColour && im.setColorAt) im.setColorAt(i, _col.setHex(colors[(it.colIdx || 0) % colors.length]));
+      });
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      if (im.computeBoundingSphere) im.computeBoundingSphere();   // tight bounds, so it can be culled
+      if (opts.far && im.boundingSphere) INST_FAR.push({ im, far: opts.far });
+      world.add(im);
+    }
+    function makeMat(k) {
       const tex = opts.texSet ? opts.texSet[k % opts.texSet.length] : opts.tex;
       const mat = new THREE.MeshStandardMaterial({
-        color: colors[k % colors.length],
+        // white when each instance carries its own colour
+        color: perColour ? colors[k % colors.length] : 0xffffff,
         map: tex ? (tex.map || tex) : null,
         emissiveMap: tex && tex.emissive ? tex.emissive : null,
         envMap: opts.env ? ENV : null,
@@ -304,19 +361,8 @@ function commitInstances(inst) {
       });
       if (tex && tex.emissive) MATS.windows.push(mat);
       if (opts.glowSelf) MATS.neon.push(mat);
-      const im = new THREE.InstancedMesh(geo, mat, items.length);
-      im.castShadow = opts.cast !== false;
-      im.receiveShadow = opts.receive !== false;
-      items.forEach((it, i) => {
-        it.im = im; it.idx = i;
-        e.set(0, it.rot || 0, 0); q.setFromEuler(e);
-        v3.set(it.x, it.y, it.z);
-        s3.set(it.sx || 1, it.sy || 1, it.sz || 1);
-        m4.compose(v3, q, s3);
-        im.setMatrixAt(i, m4);
-      });
-      im.instanceMatrix.needsUpdate = true;
-      world.add(im);
+      if (opts.bulb) MATS.bulbs.push(mat);
+      return mat;
     }
   }
 
@@ -329,22 +375,22 @@ function commitInstances(inst) {
   });
   build(inst.roof, new THREE.ConeGeometry(0.72, 1, 4), ROOF_COLS, { rough: 0.85, flat: true, tex: TEX.roof });
   build(inst.cap, unitBox, [0x8d939c], { rough: 0.7, metal: 0.2, env: true, envI: 0.35 });
-  build(inst.aircon, unitBox, [0x8d9299], { rough: 0.7, metal: 0.3 });
-  build(inst.awning, unitBox, SHOP_COLS, { rough: 0.65 });
-  build(inst.vending, new THREE.BoxGeometry(1.5, 3.2, 1), [0xdd4b3e], { rough: 0.4, emissive: 0xff8a5c, ei: 0.35 });
-  build(inst.fence, unitBox, [0x9a8a72], { rough: 0.95 });
-  build(inst.trunk, new THREE.CylinderGeometry(0.42, 0.62, 5.4, 6), [0x6b4d35], { rough: 1 });
-  build(inst.leaf, new THREE.SphereGeometry(3.5, 8, 6), LEAF_COLS, { rough: 1, flat: true });
-  build(inst.bush, new THREE.SphereGeometry(1.5, 7, 5), LEAF_COLS, { rough: 1, flat: true });
-  build(inst.rock, new THREE.DodecahedronGeometry(1.2, 0), [0x8b8578], { rough: 1, flat: true });
-  build(inst.post, new THREE.CylinderGeometry(0.16, 0.2, 2.2, 5), [0xd8d2c2], { rough: 0.9, receive: false });
+  build(inst.aircon, unitBox, [0x8d9299], { far: 420, rough: 0.7, metal: 0.3 });
+  build(inst.awning, unitBox, SHOP_COLS, { far: 600, rough: 0.65 });
+  build(inst.vending, new THREE.BoxGeometry(1.5, 3.2, 1), [0xdd4b3e], { far: 360, rough: 0.4, emissive: 0xff8a5c, ei: 0.35 });
+  build(inst.fence, unitBox, [0x9a8a72], { far: 360, rough: 0.95 });
+  build(inst.trunk, new THREE.CylinderGeometry(0.42, 0.62, 5.4, 6), [0x6b4d35], { far: 900, rough: 1 });
+  build(inst.leaf, new THREE.SphereGeometry(3.5, 8, 6), LEAF_COLS, { far: 900, rough: 1, flat: true });
+  build(inst.bush, new THREE.SphereGeometry(1.5, 7, 5), LEAF_COLS, { far: 450, rough: 1, flat: true });
+  build(inst.rock, new THREE.DodecahedronGeometry(1.2, 0), [0x8b8578], { far: 500, rough: 1, flat: true });
+  build(inst.post, new THREE.CylinderGeometry(0.16, 0.2, 2.2, 5), [0xd8d2c2], { far: 450, rough: 0.9, receive: false });
 
   // lamp posts: pole + arm baked into one geometry
   const poleG = new THREE.CylinderGeometry(0.2, 0.28, 8.6, 6);
   poleG.translate(0, 4.3, 0);
   build(inst.lamp, poleG, [0x4b5361], { rough: 0.75, metal: 0.25 });
   build(inst.bulb, new THREE.SphereGeometry(0.62, 8, 6), [0xffe0a0],
-    { emissive: COL.lamp, ei: 1.35, cast: false, receive: false, rough: 0.4 });
+    { emissive: COL.lamp, ei: 1.35, cast: false, receive: false, rough: 0.4, bulb: true });
 
   // neon shop boards
   build(inst.neon, unitBox, NEON_COLS, { rough: 0.35, cast: false, glowSelf: true, ei: 1.5 });
@@ -353,20 +399,20 @@ function commitInstances(inst) {
   const utilG = new THREE.CylinderGeometry(0.22, 0.3, 11, 6);
   utilG.translate(0, 5.5, 0);
   build(inst.utility, utilG, [0x6b5847], { rough: 0.95 });
-  build(inst.crossarm, unitBox, [0x5f4d3d], { rough: 0.95, cast: false });
+  build(inst.crossarm, unitBox, [0x5f4d3d], { far: 500, rough: 0.95, cast: false });
 
   // mountain guardrail
   // guard rails: galvanised steel
   build(inst.rail, unitBox, [0xd4d8dd], { rough: 0.26, metal: 0.92, env: true, envI: 1.25, cast: false });
-  build(inst.railPost, unitBox, [0x8d939a], { rough: 0.4, metal: 0.85, env: true, envI: 0.9, cast: false });
+  build(inst.railPost, unitBox, [0x8d939a], { far: 500, rough: 0.4, metal: 0.85, env: true, envI: 0.9, cast: false });
 
   // mountain pines: a slim trunk under three stacked cones, so they read as
   // conifers, distinct from the town's broadleaf trees
-  build(inst.pineTrunk, new THREE.CylinderGeometry(0.22, 0.38, 4.2, 6), [0x5a3f2b], { rough: 1 });
+  build(inst.pineTrunk, new THREE.CylinderGeometry(0.22, 0.38, 4.2, 6), [0x5a3f2b], { far: 700, rough: 1 });
   build(inst.pine, pineGeometry(), PINE_COLS, { rough: 0.95, flat: true });
 
   // circuit kerbs (red, white, and black for the start line) and the crowd
-  build(inst.kerb, unitBox, [0xd8342c, 0xf4f2ee, 0x1c1c1f], { rough: 0.7, cast: false });
+  build(inst.kerb, unitBox, [0xd8342c, 0xf4f2ee, 0x1c1c1f], { far: 600, rough: 0.7, cast: false });
   build(inst.crowd, unitBox, [0xc8453c, 0x2f6fb0, 0xf3b545, 0xf4f2ee, 0x3f8f5c, 0xe07a2e, 0x8a4fb0, 0x222428],
     { rough: 0.9, cast: false });
 }
@@ -441,7 +487,7 @@ function buildHQ(group) {
   sign.position.set(11.4, 6, 6);
   g.add(body, roof, eave, win, lantern, lantern2, sign);
 
-  const l = new THREE.PointLight(0xffb066, 1.5, 62, 2);
+  const l = new THREE.PointLight(0xffb066, 1.5 * LUX, 62, 2);
   l.position.set(0, 7, 9);
   g.add(l);
 
@@ -496,3 +542,225 @@ function makeMarker() {
   g.visible = false;
   return g;
 }
+
+
+/* ============================================================
+   Streetlights at night.
+
+   Each lamp is a downward cone of light: a spotlight aimed at the ground,
+   with the visible glow cone and the pool on the pavement sized from the
+   same angle, so the glow you see is where the light lands.
+
+   Every lamp you can see is lit from a distance: its pool on the pavement
+   and its reflection on the wet road are drawn for all of them (two
+   instanced batches, almost free). The real lights, a fixed six, go to the
+   lamps nearest the camera and fade in with distance while that lamp's
+   painted pool fades out by the same amount, so a lamp never "switches on"
+   as you approach. The farthest of the six is always at zero, so handing a
+   light from one lamp to another cannot be seen. The nearest two also cast
+   shadows. The counts never change, so shaders never recompile.
+
+   A lamp that has been knocked down goes dark: no light, pool, cone or
+   reflection.
+   ============================================================ */
+const STREET = { lights: [], pools: null, cones: null, streaks: null, t: 0, dark: new Set(),
+  assigned: [], cut: 1, weight: new Float32Array(0) };
+const STREET_LIGHTS = 6, STREET_SHADOWS = 2;
+const LAMP_H = 8.2;                      // bulb height above the pavement
+const LAMP_ANGLE = 0.92;                 // half-angle of the light cone (rad)
+const LAMP_R = LAMP_H * Math.tan(LAMP_ANGLE);   // radius of the lit circle on the ground
+
+function lampTex(draw, w, h) {
+  const c = cnv(w, h || w), x = c.getContext('2d');
+  draw(x, w, h || w);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function buildStreetLights() {
+  if (!LAMPS.length) return;
+  const n = LAMPS.length, m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+  STREET.weight = new Float32Array(n);
+
+  // the pool: what a spotlight puts on the ground, bright under the bulb
+  // (closest, most square-on) and softening to the cone's edge
+  const poolTex = lampTex((x, w) => {
+    const g = x.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.35, 'rgba(255,255,255,0.62)');
+    g.addColorStop(0.7, 'rgba(255,255,255,0.22)'); g.addColorStop(0.86, 'rgba(255,255,255,0.06)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, w, w);
+  }, 128);
+  const pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(LAMP_R * 2.3, LAMP_R * 2.3),
+    new THREE.MeshBasicMaterial({ color: 0xffa64d, map: poolTex, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+      polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }), n);
+
+  // the glow cone under each bulb, the same angle as the light
+  const coneTex = lampTex((x, w, h) => {
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.08, 'rgba(255,255,255,0.9)');
+    g.addColorStop(0.5, 'rgba(255,255,255,0.3)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+  }, 4, 128);
+  const coneGeo = new THREE.ConeGeometry(LAMP_R * 0.92, LAMP_H, 24, 1, true);
+  coneGeo.translate(0, -LAMP_H / 2, 0);                         // apex at the bulb
+  /* The cone is haze, not a solid: densest just under the bulb, thinning to
+     the ground, and thinnest at its silhouette, where the eye looks through
+     the least of it (the rim fade below). It fades out with distance too. */
+  const coneMat = new THREE.ShaderMaterial({
+    uniforms: { map: { value: coneTex }, colour: { value: new THREE.Color(0xffb466) }, opacity: { value: 0 } },
+    vertexShader: [
+      'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vD;',
+      'void main(){',
+      '  vUv = uv;',
+      '  vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);',
+      '  vN = normalize(mat3(modelMatrix * instanceMatrix) * normal);',
+      '  vV = normalize(cameraPosition - wp.xyz);',
+      '  vD = distance(cameraPosition, wp.xyz);',
+      '  gl_Position = projectionMatrix * viewMatrix * wp;',
+      '}'].join('\n'),
+    fragmentShader: [
+      'uniform sampler2D map; uniform vec3 colour; uniform float opacity;',
+      'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vD;',
+      'void main(){',
+      '  float along = texture2D(map, vec2(0.5, 1.0 - vUv.y)).a;',
+      '  float rim = pow(abs(dot(normalize(vN), normalize(vV))), 1.6);',
+      '  float far = 1.0 - smoothstep(280.0, 900.0, vD);',
+      '  gl_FragColor = vec4(colour * along * rim * far * opacity, 1.0);',
+      '  #include <colorspace_fragment>',
+      '}'].join('\n'),
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
+  });
+  const cones = new THREE.InstancedMesh(coneGeo, coneMat, n);
+
+  // the reflection on a wet road: a streak lying on the tarmac, running from
+  // under the lamp toward the viewer, as light off wet asphalt does
+  const streakTex = lampTex((x, w, h) => {
+    const g = x.createLinearGradient(0, 0, 0, h);                 // along: bright at the lamp end
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.1, 'rgba(255,255,255,0.85)');
+    g.addColorStop(0.45, 'rgba(255,255,255,0.35)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    const s = x.createLinearGradient(0, 0, w, 0);                 // across: soft sides
+    s.addColorStop(0, 'rgba(0,0,0,1)'); s.addColorStop(0.35, 'rgba(0,0,0,0)');
+    s.addColorStop(0.65, 'rgba(0,0,0,0)'); s.addColorStop(1, 'rgba(0,0,0,1)');
+    x.globalCompositeOperation = 'destination-out'; x.fillStyle = s; x.fillRect(0, 0, w, h);
+  }, 32, 128);
+  const streakGeo = new THREE.PlaneGeometry(2.2, 22);
+  streakGeo.rotateX(-Math.PI / 2);                              // lying on the ground, long along z
+  streakGeo.translate(0, 0, 11);                                // starts at the lamp, runs to +z
+  const streaks = new THREE.InstancedMesh(streakGeo,
+    new THREE.MeshBasicMaterial({ color: 0xffb060, map: streakTex, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+      polygonOffset: true, polygonOffsetFactor: -7, polygonOffsetUnits: -7 }), n);
+
+  const flat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+  LAMPS.forEach((l, i) => {
+    m4.compose(new THREE.Vector3(l.x, l.ground + 0.08, l.z), flat, one); pools.setMatrixAt(i, m4);
+    m4.compose(new THREE.Vector3(l.x, l.ground + LAMP_H, l.z), q, one); cones.setMatrixAt(i, m4);
+    m4.compose(new THREE.Vector3(l.x, l.ground + 0.1, l.z), q, one); streaks.setMatrixAt(i, m4);
+    pools.setColorAt(i, new THREE.Color(1, 1, 1));
+    streaks.setColorAt(i, new THREE.Color(1, 1, 1));
+  });
+  [pools, cones, streaks].forEach(im => {
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.castShadow = im.receiveShadow = false;
+    im.renderOrder = 3;
+    im.frustumCulled = false;            // they span the city; each is one cheap draw
+    world.add(im);
+  });
+  STREET.pools = pools; STREET.cones = cones; STREET.streaks = streaks;
+
+  // the real lights: downward cones, the nearest two with shadows
+  for (let i = 0; i < STREET_LIGHTS; i++) {
+    const L = new THREE.SpotLight(0xffb366, 0, 46, LAMP_ANGLE, 0.55, 2);
+    L.castShadow = i < STREET_SHADOWS;
+    if (L.castShadow) {
+      L.shadow.mapSize.set(512, 512);
+      L.shadow.camera.near = 1; L.shadow.camera.far = 46;
+      L.shadow.bias = -0.0006; L.shadow.normalBias = 0.4;
+    }
+    scene.add(L); scene.add(L.target);
+    STREET.lights.push(L);
+  }
+}
+
+const _zero4 = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+const _sm4 = new THREE.Matrix4(), _sq = new THREE.Quaternion(), _sv = new THREE.Vector3(), _ss = new THREE.Vector3(1, 1, 1);
+const _ycol = new THREE.Color();
+function updateStreetLights(dt) {
+  if (!STREET.pools) return;
+  const lit = S.night || 0, on = lit > 0.15, wet = clamp(lit * (TUNE.look.wet === undefined ? 0.75 : TUNE.look.wet), 0, 1);
+  STREET.pools.material.opacity = 0.5 * lit * TUNE.look.street;
+  STREET.cones.material.uniforms.opacity.value = 0.22 * lit * TUNE.look.street;
+  STREET.streaks.material.opacity = 0.55 * wet * TUNE.look.street;
+  STREET.pools.visible = STREET.cones.visible = STREET.streaks.visible = on;
+  if (!on) { STREET.lights.forEach(L => { L.intensity = 0; }); return; }
+  const cp = camera.position;
+
+  // a few times a second: which lamps get the real lights, and which went dark
+  STREET.t -= dt;
+  if (STREET.t <= 0) {
+    STREET.t = 0.25;
+    LAMPS.forEach((l, i) => {
+      if (l.col.broken && !STREET.dark.has(i)) {
+        STREET.dark.add(i);
+        [STREET.pools, STREET.cones, STREET.streaks].forEach(im => { im.setMatrixAt(i, _zero4); im.instanceMatrix.needsUpdate = true; });
+      }
+    });
+    // the nearest STREET_LIGHTS + 1 working lamps; the extra one marks the
+    // distance where a light has faded to nothing (the hand-over point)
+    const best = [];
+    for (let i = 0; i < LAMPS.length; i++) {
+      if (STREET.dark.has(i)) continue;
+      const l = LAMPS[i], d = Math.hypot(l.x - cp.x, l.z - cp.z);
+      if (best.length <= STREET_LIGHTS) { best.push([d, i]); best.sort((a, b) => a[0] - b[0]); }
+      else if (d < best[best.length - 1][0]) { best[best.length - 1] = [d, i]; best.sort((a, b) => a[0] - b[0]); }
+    }
+    STREET.cut = best.length > STREET_LIGHTS ? best[STREET_LIGHTS][0] : 260;
+    STREET.assigned = best.slice(0, STREET_LIGHTS).map(b => b[1]);
+  }
+
+  // every frame: fade each real light by how far inside the hand-over
+  // distance its lamp is, and dim that lamp's painted pool by the same amount
+  const prevW = STREET.weight;
+  STREET.assigned.forEach(i => { prevW[i] = -1; });       // marks "assigned this frame"
+  let colourDirty = false;
+  STREET.lights.forEach((L, k) => {
+    const i = STREET.assigned[k];
+    if (i === undefined) { L.intensity = 0; return; }
+    const l = LAMPS[i], d = Math.hypot(l.x - cp.x, l.z - cp.z);
+    const w = smooth(clamp((STREET.cut - d) / Math.max(STREET.cut * 0.35, 1), 0, 1));
+    L.position.set(l.x, l.ground + LAMP_H - 0.3, l.z);
+    L.target.position.set(l.x, l.ground, l.z);
+    L.target.updateMatrixWorld();
+    L.intensity = 140 * LUX * lit * TUNE.look.street * w;
+    // the real light now does the pool's job for this lamp
+    STREET.pools.setColorAt(i, _ycol.setScalar(1 - w * 0.85));
+    STREET.weight[i] = w; colourDirty = true;
+  });
+  // lamps that lost their real light get their full painted pool back
+  for (let i = 0; i < STREET.weight.length; i++) {
+    if (STREET.weight[i] > 0 && STREET.assigned.indexOf(i) < 0) {
+      STREET.weight[i] = 0; STREET.pools.setColorAt(i, _ycol.setScalar(1)); colourDirty = true;
+    }
+  }
+  if (colourDirty && STREET.pools.instanceColor) STREET.pools.instanceColor.needsUpdate = true;
+
+  // wet-road reflections face the viewer: each streak turns to run from its
+  // lamp toward the camera (only lamps within reach of the fog are updated)
+  if (wet > 0.02) {
+    for (let i = 0; i < LAMPS.length; i++) {
+      if (STREET.dark.has(i)) continue;
+      const l = LAMPS[i], dx = cp.x - l.x, dz = cp.z - l.z, d = Math.hypot(dx, dz);
+      if (d > 700) { STREET.streaks.setMatrixAt(i, _zero4); continue; }
+      _sq.setFromAxisAngle(_yAxisS, Math.atan2(dx, dz));
+      // a farther lamp's reflection stretches longer toward you, as it does
+      _ss.set(1, 1, clamp(d / 60, 0.6, 2.2));
+      _sm4.compose(_sv.set(l.x, l.ground + 0.1, l.z), _sq, _ss);
+      STREET.streaks.setMatrixAt(i, _sm4);
+    }
+    STREET.streaks.instanceMatrix.needsUpdate = true;
+  }
+}
+const _yAxisS = new THREE.Vector3(0, 1, 0);

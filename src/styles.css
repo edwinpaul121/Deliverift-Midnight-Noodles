@@ -233,3 +233,137 @@
     #minimap{width:140px;height:118px}#jobcard{width:212px}#tach{width:104px;height:104px}
     #wallet .yen{font-size:1.2rem}
   }
+
+  /* =====================================================================
+     Night-street restyle. Everything below overrides the original look;
+     delete this block to get the calm shop-sign theme back.
+     ===================================================================== */
+  :root{
+    --indigo:#120d2a;
+    --indigo-deep:#07060f;
+    --cream:#eef3ff;
+    --sign:#ff2e7e;          /* hot magenta: primary accent */
+    --matcha:#3dffb0;        /* neon mint: good / full */
+    --lamp:#2ee6ff;          /* electric cyan: secondary accent */
+    --volt:#c6ff1a;
+    --race:"Futura","Avenir Next Condensed","Arial Narrow","Segoe UI",system-ui,sans-serif;
+    --serif:var(--race);
+  }
+  html,body{background:var(--indigo-deep)}
+
+  .panel{
+    background:linear-gradient(160deg,rgba(26,16,54,.86),rgba(8,6,20,.92));
+    border:1px solid rgba(46,230,255,.35);
+    border-radius:4px;
+    box-shadow:0 0 0 1px rgba(255,46,126,.12) inset,0 0 22px rgba(46,230,255,.16),0 16px 40px rgba(0,0,0,.6);
+    clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,14px 100%,0 calc(100% - 14px));
+  }
+  .sign{font-family:var(--race);font-style:italic;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+  .btn{border-radius:3px;border-color:rgba(46,230,255,.45);text-transform:uppercase;letter-spacing:.1em;
+    font-weight:700;font-size:.82rem;transform:skewX(-10deg)}
+  .btn:hover{background:rgba(46,230,255,.16);border-color:var(--lamp);box-shadow:0 0 14px rgba(46,230,255,.45)}
+  .btn.primary{background:linear-gradient(90deg,#ff2e7e,#ff6a2e);border-color:#ff7ab0;color:#fff;
+    box-shadow:0 0 18px rgba(255,46,126,.55)}
+  .btn.primary:hover{background:linear-gradient(90deg,#ff4a90,#ff8040)}
+  .btn:active{transform:skewX(-10deg) translateY(1px)}
+
+  /* job card */
+  #jobcard{border-left:3px solid var(--sign)}
+  #jobcard .ttl{font-family:var(--race);font-style:italic;font-weight:800;text-transform:uppercase;
+    letter-spacing:.06em;color:var(--sign);text-shadow:0 0 10px rgba(255,46,126,.6)}
+  #jobcard .meta b{font-family:var(--race);font-style:italic;font-weight:800}
+  .bar{height:6px;border-radius:0;background:rgba(238,243,255,.1);transform:skewX(-20deg)}
+  .bar i{background:linear-gradient(90deg,#3dffb0,#2ee6ff);box-shadow:0 0 10px rgba(61,255,176,.7)}
+  .bar.warm i{background:linear-gradient(90deg,#ffd400,#ff8a2a);box-shadow:0 0 10px rgba(255,170,0,.7)}
+  .bar.cold i{background:linear-gradient(90deg,#ff2e7e,#ff2e2e);box-shadow:0 0 10px rgba(255,46,126,.8)}
+  .barlabel{text-transform:uppercase;letter-spacing:.12em;font-size:.6rem}
+
+  /* cash and rank */
+  #wallet{border-right:3px solid var(--lamp)}
+  #wallet .yen{font-family:var(--race);font-style:italic;font-weight:900;font-size:1.9rem;
+    color:var(--volt);text-shadow:0 0 14px rgba(198,255,26,.55)}
+  #wallet .lv{text-transform:uppercase;letter-spacing:.14em;font-size:.64rem}
+  #xpbar{border-radius:0;transform:skewX(-20deg)}
+  #xpbar i{background:linear-gradient(90deg,#2ee6ff,#a45cff);box-shadow:0 0 8px rgba(46,230,255,.8)}
+
+  /* speedo */
+  #dash{gap:6px}
+  #tach{width:168px;height:168px;filter:drop-shadow(0 0 10px rgba(46,230,255,.35))}
+  /* rev counter dial */
+  #tach .tach-face{fill:rgba(8,6,20,.85);stroke:rgba(46,230,255,.4);stroke-width:1.5}
+  #tachTrack{stroke:rgba(238,243,255,.35)}
+  #tachRed{stroke:rgba(255,46,126,.8)}
+  #tach .tach-tick{stroke:rgba(238,243,255,.55);stroke-width:1}
+  #tach .tach-tick.major{stroke:var(--cream);stroke-width:2}
+  #tach .tach-tick.hot{stroke:#ff2e7e}
+  #tach .tach-num{fill:var(--cream);font:italic 800 9px var(--race)}
+  #tach .tach-num.hot{fill:#ff5c9a}
+  #tach .tach-unit{fill:rgba(238,243,255,.45);font:600 5.5px var(--race);letter-spacing:.12em}
+  #tachTxt{fill:var(--lamp);font:italic 800 8px var(--race);letter-spacing:.06em}
+  #tachNeedle polygon{fill:#ff3b5c;filter:drop-shadow(0 0 2px rgba(255,59,92,.9))}
+  #tachNeedle.warn polygon{fill:#ff2e2e}
+  #tach .tach-hub{fill:#1a1430;stroke:var(--lamp);stroke-width:1.5}
+  #gearbox{padding:0 4px 14px}
+  #gear{font-family:var(--race);font-style:italic;font-weight:900;font-size:3.6rem;color:var(--cream);
+    text-shadow:0 0 16px rgba(46,230,255,.7)}
+  #gear.warn{color:var(--sign);text-shadow:0 0 18px rgba(255,46,126,.9);animation:shiftflash .18s steps(2) infinite}
+  @keyframes shiftflash{50%{opacity:.45}}
+  #speed{font-family:var(--race);font-style:italic;font-weight:900;font-size:2rem;line-height:1}
+  #speed span{text-transform:uppercase;letter-spacing:.12em;color:var(--lamp)}
+
+  /* nitrous */
+  #nitro{bottom:196px;width:168px}
+  #nitro .nbar{height:10px;border-radius:0;transform:skewX(-20deg);border-color:rgba(46,230,255,.5)}
+  #nitro .nbar i{border-radius:0;background:linear-gradient(90deg,#2e6bff,#2ee6ff,#e9fdff);
+    box-shadow:0 0 12px rgba(46,230,255,.9)}
+  #nitro span{font-family:var(--race);font-style:italic;font-weight:800;color:var(--lamp)}
+
+  /* drift score: big, slanted, glowing */
+  #drift .pts{font-family:var(--race);font-style:italic;font-weight:900;font-size:3.4rem;color:#fff;
+    text-shadow:0 0 18px rgba(255,46,126,.9),0 0 4px #ff2e7e,0 4px 16px rgba(0,0,0,.8)}
+  #drift .mult{font-size:1.2rem;color:var(--volt);text-shadow:0 0 12px rgba(198,255,26,.8)}
+
+  #minimap{border-radius:4px}
+  #minimap canvas{border-radius:2px}
+  #lapHud .lh-title{color:var(--lamp);font-family:var(--race);font-style:italic;font-weight:800}
+  #lapHud ol li.best{color:var(--volt)}
+
+  .toast{border-radius:2px;transform:skewX(-8deg);background:rgba(8,6,20,.92);
+    border-color:rgba(46,230,255,.5);text-transform:uppercase;letter-spacing:.08em;font-weight:700;font-size:.8rem}
+  .toast.good{border-color:var(--matcha);color:#c9ffe9;box-shadow:0 0 14px rgba(61,255,176,.35)}
+  .toast.bad{border-color:var(--sign);color:#ffd0e2;box-shadow:0 0 14px rgba(255,46,126,.4)}
+  @keyframes pop{from{opacity:0;transform:translateX(-30px) skewX(-8deg)}to{opacity:1;transform:skewX(-8deg)}}
+  #prompt{border-radius:2px;background:rgba(8,6,20,.92);border-color:var(--lamp);
+    box-shadow:0 0 16px rgba(46,230,255,.4);text-transform:uppercase;letter-spacing:.08em;font-size:.8rem}
+  #prompt kbd{background:var(--lamp);color:#07060f;border:none;font-weight:800}
+
+  /* menus */
+  .overlay{background:
+    linear-gradient(115deg,rgba(255,46,126,.18) 0 18%,transparent 18% 100%),
+    radial-gradient(120% 90% at 70% 15%,rgba(80,30,140,.75),rgba(5,4,12,.95))}
+  .marquee{border-bottom:2px solid var(--sign)}
+  .marquee h1{font-family:var(--race);font-style:italic;font-weight:900;text-transform:uppercase;
+    font-size:3rem;letter-spacing:.02em;text-shadow:0 0 22px rgba(46,230,255,.55)}
+  .marquee .tag{color:var(--sign);font-style:italic;font-weight:900;text-shadow:0 0 14px rgba(255,46,126,.8)}
+  .keys b{color:var(--lamp)}
+  #garage h2,#levelup h2,#pause h2{font-family:var(--race);font-style:italic;font-weight:900;
+    text-transform:uppercase;letter-spacing:.04em}
+  #levelup .badge{font-style:italic;font-weight:900;color:var(--volt);text-shadow:0 0 22px rgba(198,255,26,.6)}
+  .car{border-radius:3px}
+  .car.sel{border-color:var(--sign);background:rgba(255,46,126,.12);box-shadow:0 0 14px rgba(255,46,126,.35)}
+  .car .st i.f,.upg .pips i.f{background:var(--lamp);box-shadow:0 0 6px rgba(46,230,255,.7)}
+  .tab{text-transform:uppercase;letter-spacing:.1em;font-weight:700;font-size:.75rem;border-radius:0}
+  .tab.on{background:none;color:var(--lamp);box-shadow:inset 0 -2px 0 var(--lamp)}
+  .sw{border-radius:2px}
+  .sw.on{border-color:var(--lamp);box-shadow:0 0 10px rgba(46,230,255,.8)}
+  .chip{border-radius:2px;transform:skewX(-10deg);text-transform:uppercase;letter-spacing:.06em;font-size:.72rem}
+  .chip.on{background:var(--lamp);color:#07060f;border-color:var(--lamp);box-shadow:0 0 12px rgba(46,230,255,.6)}
+  #loader .tag{font-family:var(--race);font-style:italic;font-weight:900;text-transform:uppercase;
+    color:var(--sign);text-shadow:0 0 18px rgba(255,46,126,.8)}
+  #steam i{background:linear-gradient(90deg,#ff2e7e,#2ee6ff)}
+  @media (prefers-reduced-motion:reduce){#gear.warn{animation:none}}
+  @media (max-width:720px){#tach{width:118px;height:118px}#nitro{bottom:150px;width:118px}
+    #drift .pts{font-size:2.4rem}.marquee h1{font-size:2.1rem}}
+
+  /* on foot: the car's dials step aside */
+  #hud.onfoot #dash,#hud.onfoot #nitro{opacity:.18;transition:opacity .3s}
